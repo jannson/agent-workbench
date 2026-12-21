@@ -26,14 +26,15 @@ type grant struct {
 	expires time.Time
 }
 type Server struct {
-	Manager    *Manager
-	Assets     fs.FS
-	Host       string
-	Pairing    string
-	BasePath   string
-	initErr    error
-	creationMu sync.Mutex
-	mu         sync.Mutex
+	Manager      *Manager
+	Assets       fs.FS
+	Host         string
+	Pairing      string
+	BasePath     string
+	controlToken string
+	initErr      error
+	creationMu   sync.Mutex
+	mu           sync.Mutex
 	// remote is how other devices sign in (auth.go); user and pass are the
 	// password sign-in, empty until first turned on.
 	remote     string
@@ -94,7 +95,7 @@ func NewServerWithOptions(m *Manager, assets fs.FS, host, pairing string, option
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{Manager: m, Assets: assets, Host: host, Pairing: pairing, BasePath: basePath, auth: map[string]time.Time{}, grants: map[string]grant{}, attempts: map[string][]time.Time{}, fileGrants: map[string]fileGrant{}, build: assetBuild(assets), compress: compressor(), authChanged: newNotifier()}
+	s := &Server{Manager: m, Assets: assets, Host: host, Pairing: pairing, BasePath: basePath, controlToken: options.ControlToken, auth: map[string]time.Time{}, grants: map[string]grant{}, attempts: map[string][]time.Time{}, fileGrants: map[string]fileGrant{}, build: assetBuild(assets), compress: compressor(), authChanged: newNotifier()}
 	if _, port, err := net.SplitHostPort(host); err == nil {
 		m.mu.Lock()
 		m.previewPort = port
@@ -200,6 +201,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/local/") {
 		s.localAgentAPI(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, controlAPIPrefix) {
+		s.controlAPI(w, r)
 		return
 	}
 	if strings.HasPrefix(r.Host, "p-") && strings.HasSuffix(r.Host, ".agent.localhost:"+strings.Split(s.Host, ":")[1]) {

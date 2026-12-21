@@ -10,7 +10,8 @@ import (
 // ServerOptions configures the browser-facing HTTP Adapter. Local agent
 // routes remain rooted at /api/local regardless of BasePath.
 type ServerOptions struct {
-	BasePath string
+	BasePath     string
+	ControlToken string
 }
 
 // NormalizeBasePath returns an empty path for a root deployment and a clean,

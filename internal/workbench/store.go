@@ -104,12 +104,16 @@ CREATE TABLE IF NOT EXISTS approval_log(time TEXT NOT NULL,session TEXT NOT NULL
 CREATE INDEX IF NOT EXISTS approval_log_time ON approval_log(time);
 CREATE TABLE IF NOT EXISTS agent_messages(id TEXT PRIMARY KEY,created TEXT NOT NULL,sender TEXT NOT NULL DEFAULT '',data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS agent_messages_sender ON agent_messages(sender,created);
+CREATE TABLE IF NOT EXISTS control_receipts(id TEXT PRIMARY KEY,payload_hash TEXT NOT NULL,status TEXT NOT NULL,response TEXT NOT NULL DEFAULT '',created TEXT NOT NULL);
  UPDATE sessions SET status='sleeping' WHERE status NOT IN ('stopped','sleeping');`)
 	if err == nil {
 		err = migrateRetention(db)
 	}
 	if err == nil {
 		err = migrateApprovalLog(db)
+	}
+	if err == nil {
+		_, err = db.Exec(`DELETE FROM control_receipts WHERE created < ?`, time.Now().UTC().Add(-30*24*time.Hour).Format(time.RFC3339))
 	}
 	if err != nil {
 		db.Close()

@@ -87,7 +87,7 @@ func plist(c config, exe string) []byte {
 	<array>
 `)
 	args := []string{exe, "serve", "--name", c.name, "--data-dir", c.dataDir, "--listen", c.listen, "--idle", c.idle.String(), "--env-file", envPath(c)}
-	for _, a := range appendBasePath(args, c) {
+	for _, a := range appendServeOptions(args, c) {
 		b.WriteString("\t\t" + str(a) + "\n")
 	}
 	b.WriteString(`	</array>

@@ -55,6 +55,8 @@ Flags:
   --data-dir PATH      private state directory
   --listen HOST:PORT   listen address (default 0.0.0.0:17880)
   --base-path PATH     browser URL prefix, for example /moss
+  --control-token-file PATH
+                        private token file for the loopback control API
   --idle 5m            idle engine timeout
   --env NAME           install: also pass this variable to the service
   --purge              uninstall: also delete the data directory
@@ -68,14 +70,15 @@ uninstall then find it from --data-dir alone.
 // config is the command line, shared by all commands.
 type config struct {
 	// name names the service: systemd unit, launchd label, Run value.
-	name     string
-	dataDir  string
-	listen   string
-	idle     time.Duration
-	basePath string
-	envFile  string
-	env      []string
-	purge    bool
+	name             string
+	dataDir          string
+	listen           string
+	idle             time.Duration
+	basePath         string
+	controlTokenFile string
+	envFile          string
+	env              []string
+	purge            bool
 	// update: the release to install, and the program the workbench runs
 	// (from the About tab).
 	to, program string
@@ -121,6 +124,7 @@ func run() error {
 	flags.StringVar(&c.listen, "listen", "0.0.0.0:17880", "listen address")
 	flags.DurationVar(&c.idle, "idle", 5*time.Minute, "idle engine timeout")
 	flags.StringVar(&c.basePath, "base-path", "", "browser URL prefix, for example /moss")
+	flags.StringVar(&c.controlTokenFile, "control-token-file", "", "private token file for the loopback control API")
 	flags.StringVar(&c.envFile, "env-file", "", "serve: load the environment install captured")
 	flags.Func("env", "install: also pass this variable to the service", func(v string) error {
 		c.env = append(c.env, v)
@@ -143,6 +147,13 @@ func run() error {
 		return err
 	}
 	c.dataDir = dir
+	if c.controlTokenFile != "" {
+		controlTokenPath, pathErr := filepath.Abs(c.controlTokenFile)
+		if pathErr != nil {
+			return pathErr
+		}
+		c.controlTokenFile = controlTokenPath
+	}
 	given := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	if action != "version" && action != "help" && action != "-h" && action != "--help" {
@@ -220,7 +231,11 @@ func serve(c config) error {
 	writeInstance(c)
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	return workbench.RunWithOptions(ctx, manager, assets, c.listen, strings.TrimSpace(string(code)), workbench.ServerOptions{BasePath: c.basePath})
+	controlToken, err := readControlToken(c.controlTokenFile)
+	if err != nil {
+		return err
+	}
+	return workbench.RunWithOptions(ctx, manager, assets, c.listen, strings.TrimSpace(string(code)), workbench.ServerOptions{BasePath: c.basePath, ControlToken: controlToken})
 }
 
 // running reads server.json and checks that the workbench answers.
@@ -288,7 +303,7 @@ func startDetached(c config, exe string) (<-chan error, error) {
 	}
 	defer logs.Close()
 	args := []string{"serve", "--name", c.name, "--data-dir", c.dataDir, "--listen", c.listen, "--idle", c.idle.String()}
-	args = appendBasePath(args, c)
+	args = appendServeOptions(args, c)
 	if env := envPath(c); exists(env) {
 		args = append(args, "--env-file", env)
 	}
@@ -470,9 +485,12 @@ func doctor(c config) error {
 	return doctorPlatform()
 }
 
-func appendBasePath(args []string, c config) []string {
+func appendServeOptions(args []string, c config) []string {
 	if c.basePath != "" {
-		return append(args, "--base-path", c.basePath)
+		args = append(args, "--base-path", c.basePath)
+	}
+	if c.controlTokenFile != "" {
+		args = append(args, "--control-token-file", c.controlTokenFile)
 	}
 	return args
 }

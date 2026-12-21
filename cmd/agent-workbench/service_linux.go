@@ -73,7 +73,7 @@ func startService(c config, exe string) (bool, error) {
 		}
 	}
 	args = append(args, "--", exe, "serve", "--name", c.name, "--data-dir", c.dataDir, "--listen", c.listen, "--idle", c.idle.String())
-	args = appendBasePath(args, c)
+	args = appendServeOptions(args, c)
 	cmd := exec.Command("systemd-run", args...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return true, cmd.Run()
@@ -90,7 +90,7 @@ func stopService(c config) (bool, error) {
 // bound to it (BindsTo=<name>.service).
 func unitFile(c config, exe string) string {
 	args := []string{exe, "serve", "--name", c.name, "--data-dir", c.dataDir, "--listen", c.listen, "--idle", c.idle.String(), "--env-file", envPath(c)}
-	args = appendBasePath(args, c)
+	args = appendServeOptions(args, c)
 	for i, a := range args {
 		args[i] = unitQuote(a)
 	}
