@@ -35,6 +35,33 @@ func TestNormalizeBasePath(t *testing.T) {
 	}
 }
 
+func TestSameOriginFramingMustBeExplicitlyEnabled(t *testing.T) {
+	m, _ := fixture(t)
+	assets := fstest.MapFS{
+		"index.html": {Data: []byte("<!doctype html><html><head></head><body>app</body></html>")},
+	}
+	request := func(options ServerOptions) string {
+		s, err := NewServerWithOptions(m, assets, "agent.localhost:17880", "", options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodGet, "http://agent.localhost:17880/moss/", nil)
+		r.RemoteAddr = "127.0.0.1:12345"
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("page: %d %s", w.Code, w.Body.String())
+		}
+		return w.Header().Get("Content-Security-Policy")
+	}
+	if csp := request(ServerOptions{BasePath: "/moss"}); !strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Fatalf("default framing policy: %q", csp)
+	}
+	if csp := request(ServerOptions{BasePath: "/moss", AllowSameOriginFrame: true}); !strings.Contains(csp, "frame-ancestors 'self'") || strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Fatalf("same-origin framing policy: %q", csp)
+	}
+}
+
 func TestServerBasePathKeepsBrowserAndLocalRoutesApart(t *testing.T) {
 	m, _ := fixture(t)
 	assets := fstest.MapFS{

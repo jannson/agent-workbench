@@ -55,6 +55,8 @@ Flags:
   --data-dir PATH      private state directory
   --listen HOST:PORT   listen address (default 0.0.0.0:17880)
   --base-path PATH     browser URL prefix, for example /moss
+  --allow-same-origin-frame
+                        allow this workbench in a same-origin iframe
   --control-token-file PATH
                         private token file for the loopback control API
   --idle 5m            idle engine timeout
@@ -70,15 +72,16 @@ uninstall then find it from --data-dir alone.
 // config is the command line, shared by all commands.
 type config struct {
 	// name names the service: systemd unit, launchd label, Run value.
-	name             string
-	dataDir          string
-	listen           string
-	idle             time.Duration
-	basePath         string
-	controlTokenFile string
-	envFile          string
-	env              []string
-	purge            bool
+	name                 string
+	dataDir              string
+	listen               string
+	idle                 time.Duration
+	basePath             string
+	allowSameOriginFrame bool
+	controlTokenFile     string
+	envFile              string
+	env                  []string
+	purge                bool
 	// update: the release to install, and the program the workbench runs
 	// (from the About tab).
 	to, program string
@@ -124,6 +127,7 @@ func run() error {
 	flags.StringVar(&c.listen, "listen", "0.0.0.0:17880", "listen address")
 	flags.DurationVar(&c.idle, "idle", 5*time.Minute, "idle engine timeout")
 	flags.StringVar(&c.basePath, "base-path", "", "browser URL prefix, for example /moss")
+	flags.BoolVar(&c.allowSameOriginFrame, "allow-same-origin-frame", false, "allow this workbench in a same-origin iframe")
 	flags.StringVar(&c.controlTokenFile, "control-token-file", "", "private token file for the loopback control API")
 	flags.StringVar(&c.envFile, "env-file", "", "serve: load the environment install captured")
 	flags.Func("env", "install: also pass this variable to the service", func(v string) error {
@@ -235,7 +239,7 @@ func serve(c config) error {
 	if err != nil {
 		return err
 	}
-	return workbench.RunWithOptions(ctx, manager, assets, c.listen, strings.TrimSpace(string(code)), workbench.ServerOptions{BasePath: c.basePath, ControlToken: controlToken})
+	return workbench.RunWithOptions(ctx, manager, assets, c.listen, strings.TrimSpace(string(code)), workbench.ServerOptions{BasePath: c.basePath, ControlToken: controlToken, AllowSameOriginFrame: c.allowSameOriginFrame})
 }
 
 // running reads server.json and checks that the workbench answers.
@@ -488,6 +492,9 @@ func doctor(c config) error {
 func appendServeOptions(args []string, c config) []string {
 	if c.basePath != "" {
 		args = append(args, "--base-path", c.basePath)
+	}
+	if c.allowSameOriginFrame {
+		args = append(args, "--allow-same-origin-frame")
 	}
 	if c.controlTokenFile != "" {
 		args = append(args, "--control-token-file", c.controlTokenFile)

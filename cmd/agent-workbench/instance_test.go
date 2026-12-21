@@ -51,7 +51,7 @@ func TestSecondInstanceByDataDirAndListen(t *testing.T) {
 	run := cli(t)
 	port := freePort(t)
 	dir := t.TempDir()
-	start := []string{"--data-dir", dir, "--listen", "127.0.0.1:" + port, "--base-path", "/moss"}
+	start := []string{"--data-dir", dir, "--listen", "127.0.0.1:" + port, "--base-path", "/moss", "--allow-same-origin-frame"}
 	byDir := []string{"--data-dir", dir}
 	t.Cleanup(func() { run(append([]string{"stop"}, byDir...)...) })
 	if out, err := run(append([]string{"start"}, byDir...)...); err == nil || !strings.Contains(out, "needs its own --listen") {
@@ -77,7 +77,7 @@ func TestSecondInstanceByDataDirAndListen(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, "instance.json")); err != nil || !strings.Contains(string(b), "agent-workbench-"+port) || !strings.Contains(string(b), `"basePath":"/moss"`) {
+	if b, err := os.ReadFile(filepath.Join(dir, "instance.json")); err != nil || !strings.Contains(string(b), "agent-workbench-"+port) || !strings.Contains(string(b), `"basePath":"/moss"`) || !strings.Contains(string(b), `"allowSameOriginFrame":true`) {
 		t.Fatalf("instance.json: %s %v", b, err)
 	}
 }

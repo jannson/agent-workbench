@@ -19,10 +19,11 @@ import (
 // --data-dir alone.
 
 type instanceInfo struct {
-	Name             string `json:"name"`
-	Listen           string `json:"listen"`
-	BasePath         string `json:"basePath,omitempty"`
-	ControlTokenFile string `json:"controlTokenFile,omitempty"`
+	Name                 string `json:"name"`
+	Listen               string `json:"listen"`
+	BasePath             string `json:"basePath,omitempty"`
+	AllowSameOriginFrame bool   `json:"allowSameOriginFrame,omitempty"`
+	ControlTokenFile     string `json:"controlTokenFile,omitempty"`
 }
 
 func instancePath(dataDir string) string { return filepath.Join(dataDir, "instance.json") }
@@ -37,7 +38,7 @@ func readInstance(dataDir string) instanceInfo {
 
 // writeInstance records the instance; a failure only loses the shortcut.
 func writeInstance(c config) {
-	b, _ := json.Marshal(instanceInfo{Name: c.name, Listen: c.listen, BasePath: c.basePath, ControlTokenFile: c.controlTokenFile})
+	b, _ := json.Marshal(instanceInfo{Name: c.name, Listen: c.listen, BasePath: c.basePath, AllowSameOriginFrame: c.allowSameOriginFrame, ControlTokenFile: c.controlTokenFile})
 	_ = os.WriteFile(instancePath(c.dataDir), b, 0o600)
 }
 
@@ -60,6 +61,9 @@ func resolveInstance(c *config, given map[string]bool, action string) error {
 	}
 	if !given["base-path"] && saved.BasePath != "" {
 		c.basePath = saved.BasePath
+	}
+	if !given["allow-same-origin-frame"] && saved.AllowSameOriginFrame {
+		c.allowSameOriginFrame = true
 	}
 	if !given["control-token-file"] && saved.ControlTokenFile != "" {
 		c.controlTokenFile = saved.ControlTokenFile

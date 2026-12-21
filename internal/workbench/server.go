@@ -26,15 +26,16 @@ type grant struct {
 	expires time.Time
 }
 type Server struct {
-	Manager      *Manager
-	Assets       fs.FS
-	Host         string
-	Pairing      string
-	BasePath     string
-	controlToken string
-	initErr      error
-	creationMu   sync.Mutex
-	mu           sync.Mutex
+	Manager              *Manager
+	Assets               fs.FS
+	Host                 string
+	Pairing              string
+	BasePath             string
+	controlToken         string
+	allowSameOriginFrame bool
+	initErr              error
+	creationMu           sync.Mutex
+	mu                   sync.Mutex
 	// remote is how other devices sign in (auth.go); user and pass are the
 	// password sign-in, empty until first turned on.
 	remote     string
@@ -95,7 +96,7 @@ func NewServerWithOptions(m *Manager, assets fs.FS, host, pairing string, option
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{Manager: m, Assets: assets, Host: host, Pairing: pairing, BasePath: basePath, controlToken: options.ControlToken, auth: map[string]time.Time{}, grants: map[string]grant{}, attempts: map[string][]time.Time{}, fileGrants: map[string]fileGrant{}, build: assetBuild(assets), compress: compressor(), authChanged: newNotifier()}
+	s := &Server{Manager: m, Assets: assets, Host: host, Pairing: pairing, BasePath: basePath, controlToken: options.ControlToken, allowSameOriginFrame: options.AllowSameOriginFrame, auth: map[string]time.Time{}, grants: map[string]grant{}, attempts: map[string][]time.Time{}, fileGrants: map[string]fileGrant{}, build: assetBuild(assets), compress: compressor(), authChanged: newNotifier()}
 	if _, port, err := net.SplitHostPort(host); err == nil {
 		m.mu.Lock()
 		m.previewPort = port
@@ -254,7 +255,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Referrer-Policy", "strict-origin")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self' http://*.localhost:*; frame-ancestors 'none'")
+	frameAncestors := "'none'"
+	if s.allowSameOriginFrame {
+		frameAncestors = "'self'"
+	}
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self' http://*.localhost:*; frame-ancestors "+frameAncestors)
 	// Changes must come from a page on the same host the request names, or
 	// an allowed origin (auth.go).
 	if r.Method != "GET" && r.Method != "HEAD" && !s.originAllowed(r, access) {
