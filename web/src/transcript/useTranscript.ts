@@ -2,6 +2,7 @@ import { frameBatch } from "./frameBatch";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { text, type Agent, type WorkbenchEvent } from "./model";
 import { checkAccess } from "../lib/api";
+import { apiPath } from "../lib/basePath";
 import type { Queued } from "../composer/QueueList";
 import {
   applyEvents,
@@ -88,7 +89,7 @@ function reducer(s: State, a: Action): State {
 }
 
 async function getJSON<T>(path: string): Promise<T> {
-  const r = await fetch("/api/" + path);
+  const r = await fetch(apiPath(path));
   checkAccess(r, path);
   if (!r.ok) throw new Error(await r.text());
   return r.json();

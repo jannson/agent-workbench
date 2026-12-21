@@ -15,6 +15,7 @@ import {
 } from "./layout/widths";
 import { Composer, type Attached } from "./composer/Composer";
 import { sessionToken, type Target } from "./composer/targets";
+import { apiPath } from "./lib/basePath";
 
 // What became of a message sent to steer (see Manager.Steer).
 type SteerResult = {
@@ -477,7 +478,8 @@ export default function App() {
   useEffect(() => {
     if (!paired) return;
     const source = new EventSource(
-      "/api/events?after=" +
+      apiPath("events") +
+        "?after=" +
         streamCursor.current +
         "&session=" +
         encodeURIComponent(active),
@@ -1381,7 +1383,7 @@ export default function App() {
           at,
         ),
       media: (path, base, stamp, thumb) =>
-        `/api/${thumb ? "thumb" : "media"}?session=${encodeURIComponent(active)}&path=${encodeURIComponent(path)}` +
+        `${apiPath(thumb ? "thumb" : "media")}?session=${encodeURIComponent(active)}&path=${encodeURIComponent(path)}` +
         (base ? `&base=${encodeURIComponent(base)}` : "") +
         (stamp ? `&v=${encodeURIComponent(stamp)}` : ""),
       here,

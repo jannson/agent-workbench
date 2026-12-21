@@ -1,6 +1,7 @@
 import { applyAgy } from "./agy";
 import { applyClaude } from "./claude";
 import { applyCodex } from "./codex";
+import { appPath } from "../lib/basePath";
 import {
   list,
   record,
@@ -427,7 +428,10 @@ export function withSending(
 
 // The images of a message sent from the page, by their address.
 function shownImages(v: unknown): Media[] | undefined {
-  const urls = list(v).map(text).filter(Boolean);
+  const urls = list(v)
+    .map(text)
+    .filter(Boolean)
+    .map((url) => (url.startsWith("/api/") ? appPath(url) : url));
   return urls.length ? urls.map((url) => ({ kind: "url", url })) : undefined;
 }
 

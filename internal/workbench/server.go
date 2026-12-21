@@ -30,6 +30,7 @@ type Server struct {
 	Assets     fs.FS
 	Host       string
 	Pairing    string
+	BasePath   string
 	initErr    error
 	creationMu sync.Mutex
 	mu         sync.Mutex
@@ -84,7 +85,16 @@ func assetBuild(assets fs.FS) string {
 }
 
 func NewServer(m *Manager, assets fs.FS, host, pairing string) *Server {
-	s := &Server{Manager: m, Assets: assets, Host: host, Pairing: pairing, auth: map[string]time.Time{}, grants: map[string]grant{}, attempts: map[string][]time.Time{}, fileGrants: map[string]fileGrant{}, build: assetBuild(assets), compress: compressor(), authChanged: newNotifier()}
+	s, _ := NewServerWithOptions(m, assets, host, pairing, ServerOptions{})
+	return s
+}
+
+func NewServerWithOptions(m *Manager, assets fs.FS, host, pairing string, options ServerOptions) (*Server, error) {
+	basePath, err := NormalizeBasePath(options.BasePath)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{Manager: m, Assets: assets, Host: host, Pairing: pairing, BasePath: basePath, auth: map[string]time.Time{}, grants: map[string]grant{}, attempts: map[string][]time.Time{}, fileGrants: map[string]fileGrant{}, build: assetBuild(assets), compress: compressor(), authChanged: newNotifier()}
 	if _, port, err := net.SplitHostPort(host); err == nil {
 		m.mu.Lock()
 		m.previewPort = port
@@ -112,7 +122,7 @@ func NewServer(m *Manager, assets fs.FS, host, pairing string) *Server {
 			s.initErr = s.ensureCredentialsLocked()
 		}
 	}
-	return s
+	return s, nil
 }
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -178,7 +188,7 @@ func (s *Server) ensurePairingCode() error {
 	return nil
 }
 func (s *Server) sessionCookie(w http.ResponseWriter, key string) {
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: key, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: "/", MaxAge: 43200})
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: key, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: s.publicPath("/"), MaxAge: 43200})
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -195,6 +205,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.Host, "p-") && strings.HasSuffix(r.Host, ".agent.localhost:"+strings.Split(s.Host, ":")[1]) {
 		s.preview(w, r)
 		return
+	}
+	path, matched, redirect := s.browserPath(r.URL.Path)
+	if redirect {
+		http.Redirect(w, r, s.publicPath("/"), http.StatusPermanentRedirect)
+		return
+	}
+	if !matched {
+		http.NotFound(w, r)
+		return
+	}
+	if path != r.URL.Path {
+		cloned := r.Clone(r.Context())
+		urlCopy := *r.URL
+		urlCopy.Path = path
+		cloned.URL = &urlCopy
+		r = cloned
 	}
 	access := s.hostAccess(r)
 	if access == hostDenied {
@@ -337,6 +363,7 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasSuffix(path, ".html") {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		data = browserIndex(data, s.BasePath)
 	}
 	// The tab icon: with nosniff, browsers show it only by its own type.
 	if strings.HasSuffix(path, ".svg") {
@@ -978,6 +1005,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			bad(w, err)
 			return
 		}
+		up.URL = s.publicPath(up.URL)
 		writeJSON(w, up)
 	case path == "uploads/files" && r.Method == "POST":
 		// A file of any kind for a message: its bytes, its name in the query.
@@ -1668,11 +1696,18 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 	p.ServeHTTP(w, r)
 }
 func Run(ctx context.Context, m *Manager, assets fs.FS, addr, code string) error {
+	return RunWithOptions(ctx, m, assets, addr, code, ServerOptions{})
+}
+
+func RunWithOptions(ctx context.Context, m *Manager, assets fs.FS, addr, code string, options ServerOptions) error {
 	_, port, err := net.SplitHostPort(addr)
 	if err != nil || port == "" {
 		return errors.New("listen address must be <host>:<port>")
 	}
-	handler := NewServer(m, assets, "agent.localhost:"+port, code)
+	handler, err := NewServerWithOptions(m, assets, "agent.localhost:"+port, code, options)
+	if err != nil {
+		return err
+	}
 	if handler.initErr != nil {
 		return handler.initErr
 	}
@@ -1692,7 +1727,7 @@ func Run(ctx context.Context, m *Manager, assets fs.FS, addr, code string) error
 		mode = "systemd"
 	}
 	handler.listen, handler.mode, handler.started = addr, mode, time.Now()
-	if err := writeServerInfo(m.store.dir, ServerInfo{PID: os.Getpid(), Listen: addr, Version: Version, Mode: mode, Token: handler.stopToken}); err != nil {
+	if err := writeServerInfo(m.store.dir, ServerInfo{PID: os.Getpid(), Listen: addr, Version: Version, BasePath: handler.BasePath, Mode: mode, Token: handler.stopToken}); err != nil {
 		listener.Close()
 		return err
 	}

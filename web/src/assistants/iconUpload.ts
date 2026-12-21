@@ -1,6 +1,8 @@
 // An uploaded icon (docs/architecture.md#files-and-settings): what the user picks, cut to the square in
 // its middle and scaled to SIDE pixels, as a PNG. The server takes exactly
 // that, so every assistant's image shows at the same size and shape.
+import { apiPath } from "../lib/basePath";
+
 export const ICON_SIDE = 128;
 export const ICON_TYPES = "image/png,image/jpeg,image/webp,image/gif";
 
@@ -36,7 +38,7 @@ export async function squareIcon(file: Blob): Promise<Blob> {
 
 // Sends it as the assistant's icon; the server answers with the assistant.
 export async function uploadIcon<T>(dir: string, png: Blob): Promise<T> {
-  const r = await fetch(`/api/assistants/${encodeURIComponent(dir)}/icon`, {
+  const r = await fetch(apiPath(`assistants/${encodeURIComponent(dir)}/icon`), {
     method: "PUT",
     headers: { "Content-Type": "image/png" },
     body: png,

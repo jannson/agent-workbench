@@ -22,6 +22,14 @@ describe("page addresses", () => {
       "/session/codex:01a2",
     );
   });
+  it("go both ways below a base path", () => {
+    const route = { kind: "session", id: "codex:01a2" } as const;
+    expect(routePath(route, "/moss")).toBe("/moss/session/codex:01a2");
+    expect(parseRoute("/moss/session/codex:01a2", "/moss")).toEqual(route);
+    expect(parseRoute("/session/codex:01a2", "/moss")).toEqual({
+      kind: "unknown",
+    });
+  });
   it("know the home page and nothing else", () => {
     expect(parseRoute("/")).toEqual({ kind: "home" });
     expect(parseRoute("")).toEqual({ kind: "home" });

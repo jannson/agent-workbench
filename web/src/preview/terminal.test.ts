@@ -15,6 +15,9 @@ describe("terminal tabs", () => {
     expect(socketUrl("ab12", { protocol: "https:", host: "aw.example" })).toBe(
       "wss://aw.example/api/terminals/ab12/socket",
     );
+    expect(
+      socketUrl("ab12", { protocol: "https:", host: "aw.example" }, "/moss"),
+    ).toBe("wss://aw.example/moss/api/terminals/ab12/socket");
   });
 
   it("reads what the workbench says besides output", () => {

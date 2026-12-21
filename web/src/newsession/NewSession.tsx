@@ -4,6 +4,7 @@ import { ArrowUp, Loader2 } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { NewSessionOptions, type Options } from "../AgentControls";
 import { api } from "../lib/api";
+import { apiPath } from "../lib/basePath";
 import { randomUUID } from "../lib/uuid";
 import { newlineKey } from "../lib/newline";
 import {
@@ -210,7 +211,7 @@ export function NewSession({
   }, [!!st]);
   // "/" commands and "$" skills that work before the session exists
   // (docs/usage.md#new-sessions), for this agent and folder.
-  const catalogURL = `/api/agents/${agent}/commands?cwd=${encodeURIComponent(cwd)}`;
+  const catalogURL = `${apiPath(`agents/${agent}/commands`)}?cwd=${encodeURIComponent(cwd)}`;
   const t = busy || st ? null : trigger(text, caret, agent);
   const [catalog, setCatalog] = useState<{
     url: string;

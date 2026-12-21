@@ -9,6 +9,7 @@ import {
   LocateFixed,
 } from "lucide-react";
 import type { Media } from "./model";
+import { apiPath } from "../lib/basePath";
 
 // Preview hooks supplied by the workbench shell. Paths are relative to the
 // session working directory; loopback URLs open in the preview panel.
@@ -428,7 +429,13 @@ export function Thumb({
 }
 
 // Images added in the page, kept by the workbench (composer/attachments.ts).
-const UPLOAD = /^\/api\/uploads\/[0-9a-f]{64}\.(png|jpg|webp)$/;
+const UPLOAD_NAME = /^[0-9a-f]{64}\.(png|jpg|webp)$/;
+const uploaded = (value: string) => {
+  const prefix = apiPath("uploads/");
+  return (
+    value.startsWith(prefix) && UPLOAD_NAME.test(value.slice(prefix.length))
+  );
+};
 const omittedText = (bytes?: number) =>
   "Image omitted" + (bytes ? ` (${Math.round(bytes / 1024)} KB)` : "");
 
@@ -448,7 +455,7 @@ export function MediaList({
   const slot = media.map((m) => {
     let item: ViewItem | null = null;
     if (m.kind === "data") item = { kind: "image", src: m.src, title: "Image" };
-    else if (m.kind === "url" && UPLOAD.test(m.url))
+    else if (m.kind === "url" && uploaded(m.url))
       item = { kind: "image", src: m.url, title: "Image" };
     else if (m.kind === "url" && /^(https?:|data:image\/)/i.test(m.url))
       // An inline image is named "Image", not by its data.
@@ -457,10 +464,14 @@ export function MediaList({
         src: m.url,
         title: /^data:/i.test(m.url) ? "Image" : m.url,
       };
-    else if (m.kind === "omitted" && UPLOAD.test("/api/uploads/" + m.upload))
+    else if (m.kind === "omitted" && uploaded(apiPath("uploads/" + m.upload)))
       // Too large for the record sent here: the copy kept when it was added
       // in the page, if it is still kept.
-      item = { kind: "image", src: "/api/uploads/" + m.upload, title: "Image" };
+      item = {
+        kind: "image",
+        src: apiPath("uploads/" + m.upload),
+        title: "Image",
+      };
     else if (m.kind === "path") {
       const rel = workspacePath(m.path, env.cwd);
       item = rel ? pathItem(env, rel, base, stamp) : null;

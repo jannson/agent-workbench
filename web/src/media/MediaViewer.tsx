@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { apiPath } from "../lib/basePath";
 import {
   ChevronLeft,
   ChevronRight,
@@ -65,7 +66,7 @@ const TOOLS: { tool: Tool; label: string; Icon: typeof Hand }[] = [
 // Workspace images are fetched afresh each time the viewer opens one:
 // agents rewrite files under the same name.
 const fresh = (item: ViewItem) =>
-  item.kind === "image" && item.src.startsWith("/api/media?");
+  item.kind === "image" && item.src.startsWith(apiPath("media?"));
 
 const dataUrl = (b: Blob) =>
   new Promise<string>((resolve, reject) => {

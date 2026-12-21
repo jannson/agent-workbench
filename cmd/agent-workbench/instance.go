@@ -19,8 +19,9 @@ import (
 // --data-dir alone.
 
 type instanceInfo struct {
-	Name   string `json:"name"`
-	Listen string `json:"listen"`
+	Name     string `json:"name"`
+	Listen   string `json:"listen"`
+	BasePath string `json:"basePath,omitempty"`
 }
 
 func instancePath(dataDir string) string { return filepath.Join(dataDir, "instance.json") }
@@ -35,7 +36,7 @@ func readInstance(dataDir string) instanceInfo {
 
 // writeInstance records the instance; a failure only loses the shortcut.
 func writeInstance(c config) {
-	b, _ := json.Marshal(instanceInfo{Name: c.name, Listen: c.listen})
+	b, _ := json.Marshal(instanceInfo{Name: c.name, Listen: c.listen, BasePath: c.basePath})
 	_ = os.WriteFile(instancePath(c.dataDir), b, 0o600)
 }
 
@@ -55,6 +56,9 @@ func resolveInstance(c *config, given map[string]bool, action string) error {
 		} else if info, err := workbench.ReadServerInfo(c.dataDir); err == nil && info.Listen != "" {
 			c.listen = info.Listen
 		}
+	}
+	if !given["base-path"] && saved.BasePath != "" {
+		c.basePath = saved.BasePath
 	}
 	if given["name"] {
 		return nil

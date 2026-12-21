@@ -51,17 +51,17 @@ func TestSecondInstanceByDataDirAndListen(t *testing.T) {
 	run := cli(t)
 	port := freePort(t)
 	dir := t.TempDir()
-	start := []string{"--data-dir", dir, "--listen", "127.0.0.1:" + port}
+	start := []string{"--data-dir", dir, "--listen", "127.0.0.1:" + port, "--base-path", "/moss"}
 	byDir := []string{"--data-dir", dir}
 	t.Cleanup(func() { run(append([]string{"stop"}, byDir...)...) })
 	if out, err := run(append([]string{"start"}, byDir...)...); err == nil || !strings.Contains(out, "needs its own --listen") {
 		t.Fatalf("start without --listen: %v\n%s", err, out)
 	}
-	if out, err := run(append([]string{"start"}, start...)...); err != nil || !strings.Contains(out, "Open http://agent.localhost:"+port) {
+	if out, err := run(append([]string{"start"}, start...)...); err != nil || !strings.Contains(out, "Open http://agent.localhost:"+port+"/moss/") {
 		t.Fatalf("start: %v\n%s", err, out)
 	}
 	out, _ := run(append([]string{"status"}, byDir...)...)
-	if !strings.Contains(out, "Running") || !strings.Contains(out, "Instance  agent-workbench-"+port) {
+	if !strings.Contains(out, "Running") || !strings.Contains(out, "Instance  agent-workbench-"+port) || !strings.Contains(out, "/moss/") {
 		t.Fatalf("status: %s", out)
 	}
 	if out, err := run(append([]string{"stop"}, byDir...)...); err != nil {
@@ -69,7 +69,7 @@ func TestSecondInstanceByDataDirAndListen(t *testing.T) {
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		if _, err := http.Get("http://127.0.0.1:" + port + "/api/auth/status"); err != nil {
+		if _, err := http.Get("http://127.0.0.1:" + port + "/moss/api/auth/status"); err != nil {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -77,7 +77,7 @@ func TestSecondInstanceByDataDirAndListen(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, "instance.json")); err != nil || !strings.Contains(string(b), "agent-workbench-"+port) {
+	if b, err := os.ReadFile(filepath.Join(dir, "instance.json")); err != nil || !strings.Contains(string(b), "agent-workbench-"+port) || !strings.Contains(string(b), `"basePath":"/moss"`) {
 		t.Fatalf("instance.json: %s %v", b, err)
 	}
 }

@@ -19,6 +19,8 @@ type ServerInfo struct {
 	PID     int    `json:"pid"`
 	Listen  string `json:"listen"`
 	Version string `json:"version"`
+	// BasePath is the browser URL prefix. Local control routes remain at root.
+	BasePath string `json:"basePath,omitempty"`
 	// Mode is "systemd" (engines are units) or "direct" (child processes).
 	Mode string `json:"mode"`
 	// Token authorizes POST /api/local/shutdown.

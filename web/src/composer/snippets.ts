@@ -2,6 +2,7 @@
 // by "/s " in the composer and edited with "/snippets". The server only reads
 // and writes the file (GET/PUT /api/snippets); it is parsed here.
 import { checkAccess } from "../lib/api";
+import { apiPath } from "../lib/basePath";
 import { Conflict } from "../preview/text";
 import type { Item } from "./commands";
 
@@ -141,7 +142,7 @@ export async function snippetList(): Promise<Snippet[]> {
 
 // The file as it is now.
 export async function readSnippetsFile(): Promise<SnippetsFile> {
-  const r = await fetch("/api/snippets", { cache: "no-store" });
+  const r = await fetch(apiPath("snippets"), { cache: "no-store" });
   checkAccess(r, "snippets");
   if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
   return r.json();
@@ -155,7 +156,7 @@ export async function saveSnippetsFile(
 ): Promise<string> {
   const now = stamp ?? (await readSnippetsFile()).stamp;
   const r = await fetch(
-    "/api/snippets?stamp=" + encodeURIComponent(now || "new"),
+    apiPath("snippets") + "?stamp=" + encodeURIComponent(now || "new"),
     {
       method: "PUT",
       headers: { "Content-Type": "text/plain; charset=utf-8" },

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ArrowUp, ListPlus, Square } from "lucide-react";
 import { Button } from "../components/ui/button";
+import { apiPath } from "../lib/basePath";
 import {
   AgentSelectors,
   ContextRing,
@@ -72,7 +73,7 @@ const imageDrafts = new Map<string, Attachment[]>();
 
 // A session's commands and skills (commands.ts keeps them a minute).
 const catalogFor = (id: string) =>
-  loadCatalog(`/api/sessions/${encodeURIComponent(id)}/commands`);
+  loadCatalog(apiPath(`sessions/${encodeURIComponent(id)}/commands`));
 
 export function Composer({
   session,

@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { api, checkAccess } from "../lib/api";
+import { apiPath } from "../lib/basePath";
 import { newlineKey } from "../lib/newline";
 import { randomUUID } from "../lib/uuid";
 import type { Agent, WorkbenchEvent } from "../transcript/model";
@@ -263,7 +264,7 @@ function SideView({
     setState(emptyState());
     setPending([]);
     const get = async <T,>(suffix: string): Promise<T> => {
-      const r = await fetch(`/api/${path(id)}/${suffix}`, {
+      const r = await fetch(apiPath(`${path(id)}/${suffix}`), {
         signal: controller.signal,
       });
       checkAccess(r, suffix);
@@ -298,7 +299,7 @@ function SideView({
         );
         if (terminal(live.side.status)) return;
         source = new EventSource(
-          `/api/${path(id)}/events?after=${page.events.at(-1)?.seq ?? 0}`,
+          `${apiPath(`${path(id)}/events`)}?after=${page.events.at(-1)?.seq ?? 0}`,
         );
         source.onmessage = (e) => {
           const v = JSON.parse(e.data) as WorkbenchEvent;

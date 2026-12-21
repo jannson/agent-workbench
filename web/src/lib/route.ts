@@ -10,20 +10,23 @@ export type Route =
   | { kind: "unknown" };
 
 // Session ids carry the agent ("codex:…"): the colon stays readable.
+import { appPath, basePath, stripBasePath } from "./basePath";
+
 const segment = (s: string) => encodeURIComponent(s).replace(/%3A/gi, ":");
 
-export function routePath(r: Route): string {
+export function routePath(r: Route, base = basePath): string {
   switch (r.kind) {
     case "session":
-      return "/session/" + segment(r.id);
+      return appPath("session/" + segment(r.id), base);
     case "assistant":
-      return "/assistant/" + segment(r.dir);
+      return appPath("assistant/" + segment(r.dir), base);
     default:
-      return "/";
+      return appPath("", base);
   }
 }
 
-export function parseRoute(pathname: string): Route {
+export function parseRoute(pathname: string, base = basePath): Route {
+  pathname = stripBasePath(pathname, base) ?? "__outside_base_path__";
   const parts = pathname.split("/").filter((p, i) => i > 0 || p !== "");
   // "/" and "/index.html" are the home page; a trailing slash is allowed.
   if (parts.length && parts[parts.length - 1] === "") parts.pop();

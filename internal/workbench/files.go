@@ -70,7 +70,7 @@ func (s *Server) previewResponse(w http.ResponseWriter, r *http.Request, p *Prev
 		}
 		tok := token()[:32]
 		s.fileGrants[tok] = g
-		out.FileURL = (&url.URL{Path: filesPrefix + tok + p.Entry}).EscapedPath()
+		out.FileURL = (&url.URL{Path: s.publicPath(filesPrefix + tok + p.Entry)}).EscapedPath()
 	}
 	s.mu.Unlock()
 	writeJSON(w, map[string]any{"preview": &out, "grant": key})

@@ -54,6 +54,7 @@ Commands:
 Flags:
   --data-dir PATH      private state directory
   --listen HOST:PORT   listen address (default 0.0.0.0:17880)
+  --base-path PATH     browser URL prefix, for example /moss
   --idle 5m            idle engine timeout
   --env NAME           install: also pass this variable to the service
   --purge              uninstall: also delete the data directory
@@ -67,13 +68,14 @@ uninstall then find it from --data-dir alone.
 // config is the command line, shared by all commands.
 type config struct {
 	// name names the service: systemd unit, launchd label, Run value.
-	name    string
-	dataDir string
-	listen  string
-	idle    time.Duration
-	envFile string
-	env     []string
-	purge   bool
+	name     string
+	dataDir  string
+	listen   string
+	idle     time.Duration
+	basePath string
+	envFile  string
+	env      []string
+	purge    bool
 	// update: the release to install, and the program the workbench runs
 	// (from the About tab).
 	to, program string
@@ -118,6 +120,7 @@ func run() error {
 	// use which Host); 127.0.0.1:PORT keeps the workbench local-only.
 	flags.StringVar(&c.listen, "listen", "0.0.0.0:17880", "listen address")
 	flags.DurationVar(&c.idle, "idle", 5*time.Minute, "idle engine timeout")
+	flags.StringVar(&c.basePath, "base-path", "", "browser URL prefix, for example /moss")
 	flags.StringVar(&c.envFile, "env-file", "", "serve: load the environment install captured")
 	flags.Func("env", "install: also pass this variable to the service", func(v string) error {
 		c.env = append(c.env, v)
@@ -217,7 +220,7 @@ func serve(c config) error {
 	writeInstance(c)
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	return workbench.Run(ctx, manager, assets, c.listen, strings.TrimSpace(string(code)))
+	return workbench.RunWithOptions(ctx, manager, assets, c.listen, strings.TrimSpace(string(code)), workbench.ServerOptions{BasePath: c.basePath})
 }
 
 // running reads server.json and checks that the workbench answers.
@@ -227,7 +230,7 @@ func running(c config) (workbench.ServerInfo, bool) {
 		return info, false
 	}
 	client := http.Client{Timeout: 2 * time.Second}
-	res, err := client.Get(localURL(info.Listen) + "/api/auth/status")
+	res, err := client.Get(localURL(info.Listen) + info.BasePath + "/api/auth/status")
 	if err != nil {
 		return info, false
 	}
@@ -247,7 +250,7 @@ func localURL(listen string) string {
 func start(c config) error {
 	if info, ok := running(c); ok {
 		fmt.Println("Already running.")
-		printURLs(info.Listen)
+		printURLs(info.Listen, info.BasePath)
 		return nil
 	}
 	exe, err := executable()
@@ -268,7 +271,7 @@ func start(c config) error {
 	if err != nil {
 		return err
 	}
-	printURLs(info.Listen)
+	printURLs(info.Listen, info.BasePath)
 	fmt.Printf("Stop: %s stop\n", exe)
 	return nil
 }
@@ -285,6 +288,7 @@ func startDetached(c config, exe string) (<-chan error, error) {
 	}
 	defer logs.Close()
 	args := []string{"serve", "--name", c.name, "--data-dir", c.dataDir, "--listen", c.listen, "--idle", c.idle.String()}
+	args = appendBasePath(args, c)
 	if env := envPath(c); exists(env) {
 		args = append(args, "--env-file", env)
 	}
@@ -361,7 +365,7 @@ func stop(c config, verbose bool) error {
 func status(c config) error {
 	if info, ok := running(c); ok {
 		fmt.Printf("Running   pid %d, version %s, engines as %s\n", info.PID, info.Version, map[string]string{"systemd": "systemd units", "direct": "child processes"}[info.Mode])
-		printURLs(info.Listen)
+		printURLs(info.Listen, info.BasePath)
 	} else {
 		fmt.Println("Not running.")
 	}
@@ -406,7 +410,7 @@ func install(c config) error {
 		return err
 	}
 	fmt.Printf("Installed %s\nAutostart %s\n", target, autostartState(c))
-	printURLs(info.Listen)
+	printURLs(info.Listen, info.BasePath)
 	if dir := filepath.Dir(target); !onPath(dir) {
 		fmt.Printf("Note: %s is not on your PATH; add it to run agent-workbench by name.\n", dir)
 	}
@@ -466,13 +470,20 @@ func doctor(c config) error {
 	return doctorPlatform()
 }
 
-func printURLs(listen string) {
+func appendBasePath(args []string, c config) []string {
+	if c.basePath != "" {
+		return append(args, "--base-path", c.basePath)
+	}
+	return args
+}
+
+func printURLs(listen, basePath string) {
 	host, port, _ := net.SplitHostPort(listen)
-	fmt.Printf("Open http://agent.localhost:%s\n", port)
+	fmt.Printf("Open http://agent.localhost:%s%s/\n", port, basePath)
 	if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
 		lan := lanURLs(port)
 		for _, u := range lan {
-			fmt.Printf("LAN  %s\n", u)
+			fmt.Printf("LAN  %s%s/\n", strings.TrimSuffix(u, "/"), basePath)
 		}
 		if len(lan) > 0 {
 			fmt.Println("     Other devices sign in with a pairing code or password; choose one in Settings (off by default).")

@@ -40,6 +40,7 @@ func stopService(config) (bool, error)          { return false, nil }
 // console window opens.
 func runCommand(c config, exe string) string {
 	args := []string{backgroundExe(exe), "serve", "--name", c.name, "--data-dir", c.dataDir, "--listen", c.listen, "--idle", c.idle.String(), "--env-file", envPath(c)}
+	args = appendBasePath(args, c)
 	for i, a := range args {
 		args[i] = syscall.EscapeArg(a)
 	}

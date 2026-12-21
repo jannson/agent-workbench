@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { AgentUsage } from "./components/settings/UsageTab";
 import type { AgentId } from "./lib/agents";
+import { apiPath } from "./lib/basePath";
 import {
   QUOTA_EVERY,
   quotaDue,
@@ -102,7 +103,7 @@ async function request<T>(
   method = "GET",
   body?: unknown,
 ): Promise<T> {
-  const r = await fetch("/api/" + path, {
+  const r = await fetch(apiPath(path), {
     method,
     headers: body ? { "Content-Type": "application/json" } : {},
     body: body ? JSON.stringify(body) : undefined,

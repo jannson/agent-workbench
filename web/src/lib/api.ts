@@ -3,6 +3,8 @@
 // the password changed, or too many attempts failed: reloading shows that
 // page, or the browser's sign-in prompt. Any other 401 means the pairing
 // session ended.
+import { apiPath } from "./basePath";
+
 export function refusal(
   status: number,
   headers: Headers,
@@ -33,7 +35,7 @@ export async function api<T>(
   method = "GET",
   body?: unknown,
 ): Promise<T> {
-  const r = await fetch("/api/" + path, {
+  const r = await fetch(apiPath(path), {
     method,
     headers: body ? { "Content-Type": "application/json" } : {},
     body: body ? JSON.stringify(body) : undefined,
@@ -48,7 +50,7 @@ export async function api<T>(
 // a folder as a zip made while it is sent.
 export function downloadUrl(session: string, path: string, base?: string) {
   return (
-    `/api/download?session=${encodeURIComponent(session)}&path=${encodeURIComponent(path)}` +
+    `${apiPath("download")}?session=${encodeURIComponent(session)}&path=${encodeURIComponent(path)}` +
     (base ? `&base=${encodeURIComponent(base)}` : "")
   );
 }
