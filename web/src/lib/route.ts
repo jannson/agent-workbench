@@ -1,37 +1,58 @@
 // The page's address (docs/architecture.md#http-api): what is on screen, so that opening it
 // again shows the same thing. A session is /session/<id>; an assistant
 // (its ongoing conversation, or the card for a new message to it) is
-// /assistant/<dir>; anything else on screen is /.
+// /assistant/<dir>; a wiki page /wiki/<path> (/wiki: the index), and the
+// wiki's graph /wiki-graph/<page picked>; anything else on screen is /.
 
 export type Route =
   | { kind: "home" }
   | { kind: "session"; id: string }
   | { kind: "assistant"; dir: string }
+  | { kind: "wiki"; path?: string; graph?: boolean }
   | { kind: "unknown" };
 
 // Session ids carry the agent ("codex:…"): the colon stays readable.
-import { appPath, basePath, stripBasePath } from "./basePath";
-
 const segment = (s: string) => encodeURIComponent(s).replace(/%3A/gi, ":");
 
-export function routePath(r: Route, base = basePath): string {
+export function routePath(r: Route): string {
   switch (r.kind) {
     case "session":
-      return appPath("session/" + segment(r.id), base);
+      return "/session/" + segment(r.id);
     case "assistant":
-      return appPath("assistant/" + segment(r.dir), base);
+      return "/assistant/" + segment(r.dir);
+    case "wiki":
+      // A page's folders stay as folders in the address.
+      return (
+        (r.graph ? "/wiki-graph" : "/wiki") +
+        (r.path ? "/" + r.path.split("/").map(segment).join("/") : "")
+      );
     default:
-      return appPath("", base);
+      return "/";
   }
 }
 
-export function parseRoute(pathname: string, base = basePath): Route {
-  pathname = stripBasePath(pathname, base) ?? "__outside_base_path__";
+export function parseRoute(pathname: string): Route {
   const parts = pathname.split("/").filter((p, i) => i > 0 || p !== "");
   // "/" and "/index.html" are the home page; a trailing slash is allowed.
   if (parts.length && parts[parts.length - 1] === "") parts.pop();
   if (!parts.length || (parts.length === 1 && parts[0] === "index.html"))
     return { kind: "home" };
+  if (parts[0] === "wiki" || parts[0] === "wiki-graph") {
+    const graph = parts[0] === "wiki-graph";
+    let path: string;
+    try {
+      path = parts.slice(1).map(decodeURIComponent).join("/");
+    } catch {
+      return { kind: "unknown" };
+    }
+    if (parts.slice(1).some((p) => !p || p === "." || p === ".."))
+      return { kind: "unknown" };
+    return {
+      kind: "wiki",
+      ...(path ? { path } : {}),
+      ...(graph ? { graph } : {}),
+    };
+  }
   if (parts.length !== 2 || !parts[1]) return { kind: "unknown" };
   let value: string;
   try {
@@ -50,7 +71,9 @@ export function screenRoute(v: {
   active: string;
   composing: { assistant?: { dir: string } } | null;
   ongoingDir?: string;
+  wiki?: { path?: string; graph?: boolean } | null;
 }): Route {
+  if (v.wiki) return { kind: "wiki", ...v.wiki };
   if (v.composing)
     return v.composing.assistant
       ? { kind: "assistant", dir: v.composing.assistant.dir }

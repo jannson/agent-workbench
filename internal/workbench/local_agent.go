@@ -16,7 +16,7 @@ import (
 )
 
 // The agents' own commands (docs/architecture.md#routines): an agent in a session runs
-// `agent-workbench routine add …` or `assistant send …`, which call
+// `magi-dock routine add …` or `assistant send …`, which call
 // /api/local/* here. Only this computer may call them, with the token the
 // workbench writes to <data dir>/agent-token at every start; the engines
 // learn where to find it from the variables below.
@@ -25,9 +25,9 @@ const (
 	agentTokenFile = "agent-token"
 	agentHeader    = "X-Workbench-Agent"
 	// What an engine's environment carries for the command.
-	EnvBin     = "AGENT_WORKBENCH_BIN"
-	EnvDataDir = "AGENT_WORKBENCH_DATA_DIR"
-	EnvSession = "AGENT_WORKBENCH_SESSION"
+	EnvBin     = "MAGI_DOCK_BIN"
+	EnvDataDir = "MAGI_DOCK_DATA_DIR"
+	EnvSession = "MAGI_DOCK_SESSION"
 	// Limits on what agents schedule.
 	agentRoutinesMax   = 20
 	agentMinMinutes    = 15
@@ -35,12 +35,21 @@ const (
 	agentMessagePrefix = "[From another session: "
 )
 
-// engineEnv adds what the agent-workbench command needs to an engine's
-// environment.
+// engineEnv adds what the magi-dock command needs to an
+// engine's environment.
 func (m *Manager) engineEnv(env []string, session string) []string {
 	if env == nil {
 		env = os.Environ()
 	}
+	// Variables of the name before the Magi Dock rename, inherited from a
+	// session of an older version, would name a stale folder or session.
+	kept := env[:0:0]
+	for _, e := range env {
+		if !strings.HasPrefix(e, "AGENT_WORKBENCH_") {
+			kept = append(kept, e)
+		}
+	}
+	env = kept
 	if bin, err := os.Executable(); err == nil {
 		env = withEnv(env, EnvBin, bin)
 		if dir := m.commandDir(bin); dir != "" {
@@ -54,35 +63,48 @@ func (m *Manager) engineEnv(env []string, session string) []string {
 	return withEnv(env, EnvSession, session)
 }
 
-// commandLink guards the link commandDir keeps up to date.
+// commandLink guards the links commandDir keeps up to date.
 var commandLink sync.Mutex
 
-// commandDir is a folder holding only agent-workbench, the running binary, so
-// that the name in a session is always this workbench (Claude's allow rules
-// name it, claudeMessageRules) without putting the rest of its folder, such
-// as ~/.local/bin, ahead of the user's PATH. A link, or a hard link where
-// links need privileges (Windows); failing both, the binary's own folder when
-// it has the name; else nothing.
+// commandDir is a folder holding only magi-dock, pointing to the running
+// binary, so that the name in a session is always this workbench (Claude's
+// allow rules name it, claudeMessageRules) without putting the rest of its
+// folder, such as ~/.local/bin, ahead of the user's PATH. A link, or a hard
+// link where links need privileges (Windows); failing both, the binary's own
+// folder when it bears the name; else nothing. The agent-workbench name an
+// older version kept there is removed.
 func (m *Manager) commandDir(bin string) string {
-	name := "agent-workbench"
+	names := []string{DefaultInstance}
+	legacy := LegacyInstance
 	if goruntime.GOOS == "windows" {
-		name += ".exe"
+		names = []string{DefaultInstance + ".exe"}
+		legacy += ".exe"
 	}
 	dir := filepath.Join(m.store.dir, "bin")
-	link := filepath.Join(dir, name)
 	commandLink.Lock()
 	defer commandLink.Unlock()
-	if sameFile(link, bin) {
-		return dir
-	}
+	_ = os.Remove(filepath.Join(dir, legacy))
 	if os.MkdirAll(dir, 0o755) == nil {
-		_ = os.Remove(link)
-		if os.Symlink(bin, link) == nil || os.Link(bin, link) == nil {
+		ok := true
+		for _, name := range names {
+			link := filepath.Join(dir, name)
+			if sameFile(link, bin) {
+				continue
+			}
+			_ = os.Remove(link)
+			if os.Symlink(bin, link) != nil && os.Link(bin, link) != nil {
+				ok = false
+			}
+		}
+		if ok {
 			return dir
 		}
 	}
-	if filepath.Base(bin) == name {
-		return filepath.Dir(bin)
+	base := filepath.Base(bin)
+	for _, name := range names {
+		if base == name {
+			return filepath.Dir(bin)
+		}
 	}
 	return ""
 }
@@ -117,7 +139,7 @@ func prependPath(env []string, dir string) []string {
 
 // AgentRoutineRequest is a routine an agent asks for.
 type AgentRoutineRequest struct {
-	// The session asking (AGENT_WORKBENCH_SESSION); empty from a terminal.
+	// The session asking (MAGI_DOCK_SESSION); empty from a terminal.
 	Caller  string `json:"caller"`
 	Name    string `json:"name"`
 	Message string `json:"message"`
@@ -157,7 +179,7 @@ func (m *Manager) agentTarget(to, caller string) (*RoutineTarget, error) {
 	if to == "" || to == "this" {
 		s, ok := m.callerSession(caller)
 		if !ok {
-			return nil, errors.New(`--to this works only inside a workbench session; name an assistant or a session id`)
+			return nil, errors.New(`--to this works only inside a Magi Dock session; name an assistant or a session id`)
 		}
 		for _, a := range m.Assistants() {
 			if a.Path == s.Cwd && a.Sessions == "continuous" && a.Error == "" {

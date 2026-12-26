@@ -1,8 +1,8 @@
+import { warm } from "../lib/warm";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ArrowUp, ListPlus, Square } from "lucide-react";
 import { Button } from "../components/ui/button";
-import { apiPath } from "../lib/basePath";
 import {
   AgentSelectors,
   ContextRing,
@@ -45,6 +45,8 @@ import { useComposerInbox } from "./inbox";
 import { QuickStart } from "../assistants/QuickStart";
 import type { Starter } from "../lib/assistants";
 import type { ViewItem } from "../transcript/media";
+import { apiUrl } from "../lib/base";
+import { useDismiss } from "../lib/dismiss";
 
 export type SendMode = "send" | "steer" | "queue";
 // What a message carries besides its text: images (their upload, and where
@@ -71,9 +73,19 @@ type ComposerSession = {
 const drafts = new Map<string, string>();
 const imageDrafts = new Map<string, Attachment[]>();
 
+// Starts a message in a session's composer without sending it: kept as its
+// draft, which a composer shown later starts from, and put in the box of
+// one shown now.
+export function prefillDraft(session: string, text: string) {
+  drafts.set(session, text);
+  window.dispatchEvent(
+    new CustomEvent("workbench:compose", { detail: { session, text } }),
+  );
+}
+
 // A session's commands and skills (commands.ts keeps them a minute).
 const catalogFor = (id: string) =>
-  loadCatalog(apiPath(`sessions/${encodeURIComponent(id)}/commands`));
+  loadCatalog(apiUrl(`sessions/${encodeURIComponent(id)}/commands`));
 
 export function Composer({
   session,
@@ -105,7 +117,12 @@ export function Composer({
     attached?: Attached,
   ) => Promise<unknown>;
   // A workbench (or Codex) "/" command.
-  onCommand: (name: string, args: string) => Promise<unknown>;
+  // replaces: the goal the user agreed to replace.
+  onCommand: (
+    name: string,
+    args: string,
+    replaces?: string,
+  ) => Promise<unknown>;
   // A command the page carries out, such as /new.
   onAction: (action: string, args: string) => void;
   onInterrupt: () => void;
@@ -189,6 +206,12 @@ export function Composer({
           }))
         : [];
   const open = (!!st || !!t || !!tt) && !dismissed && !session.readOnly;
+  // Typing opens the list again.
+  useDismiss(
+    open,
+    () => [ref.current, wrap.current?.querySelector(".command-menu")],
+    () => setDismissed(true),
+  );
   const query = st?.query ?? t?.query ?? tt?.query;
   useEffect(() => setActive(0), [!!st, t?.kind, tt?.delegate, query]);
   // The list changed under the selection (sessions came and went).
@@ -445,7 +468,9 @@ export function Composer({
               onClick={() => {
                 const { args, text } = replace;
                 setReplace(null);
-                onCommand("goal", args).catch(() => setPrompt(text));
+                onCommand("goal", args, goal.objective).catch(() =>
+                  setPrompt(text),
+                );
               }}
             >
               Replace goal
@@ -508,6 +533,11 @@ export function Composer({
           value={prompt}
           onChange={(e) => {
             setPrompt(e.target.value);
+            if (e.target.value.trim() && !running && !readOnly)
+              warm(
+                session.agent,
+                `sessions/${encodeURIComponent(session.id)}/warm`,
+              );
             syncCaret(e.target);
             setDismissed(false);
             // Cleared by typing only: a failed send puts the text back.
@@ -544,12 +574,6 @@ export function Composer({
                   pick(shown[active]);
                   return;
                 }
-              }
-              if (e.key === "Escape") {
-                // Close the menu instead of interrupting the turn.
-                e.preventDefault();
-                setDismissed(true);
-                return;
               }
             }
             if (

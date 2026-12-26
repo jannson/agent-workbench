@@ -7,13 +7,13 @@ Thanks for helping. Bug reports, fixes and focused improvements are welcome; for
 You need Go 1.24+, Node.js 22+, and the `claude` and/or `codex` CLIs logged in if you want to try real sessions.
 
 ```sh
-make build                      # web app (npm ci && npm run build) + bin/agent-workbench
-./bin/agent-workbench doctor
+make build                      # web app (npm ci && npm run build) + bin/magi-dock
+./bin/magi-dock doctor
 ```
 
 Layout:
 
-- `cmd/agent-workbench`: the command line (`start`, `stop`, `install`, …) and per-OS service code.
+- `cmd/magi-dock`: the command line (`start`, `stop`, `install`, …) and per-OS service code.
 - `internal/workbench`: the server: engines, native catalog, store, HTTP, previews.
 - `web/`: the React + Vite interface, embedded into the binary from `web/dist`.
 - `packaging/`, `.goreleaser.yaml`, `.github/workflows/`: releases and CI.
@@ -23,10 +23,10 @@ Layout:
 Keep your everyday workbench untouched by running a second one in the foreground with its own port and data directory:
 
 ```sh
-./bin/agent-workbench serve --listen 127.0.0.1:17890 --data-dir /tmp/aw-dev
+./bin/magi-dock serve --listen 127.0.0.1:17890 --data-dir /tmp/aw-dev
 ```
 
-It reads the same `~/.claude` and `~/.codex` records, so test in a scratch project directory. The interface is embedded at build time: after changing `web/`, run `make build` (or `npm run build` in `web/` and `go build -o bin/agent-workbench ./cmd/agent-workbench`) and restart `serve`; open pages offer to reload when the build changes. Once the service is installed, `./bin/agent-workbench start` starts the installed binary, not your fresh build; use `serve` to try a build.
+It reads the same `~/.claude` and `~/.codex` records, so test in a scratch project directory. The interface is embedded at build time: after changing `web/`, run `make build` (or `npm run build` in `web/` and `go build -o bin/magi-dock ./cmd/magi-dock`) and restart `serve`; open pages offer to reload when the build changes. Once the service is installed, `./bin/magi-dock start` starts the installed binary, not your fresh build; use `serve` to try a build.
 
 If a test instance works on a copy of a real repository (your assistants folder or a project), remove the copy's remotes right after copying (`git remote remove origin`, or point it at a local bare repository), and stop the instance before reusing the copy: the workbench pushes assistant commits to `origin` on its own (see [Backup to GitHub](docs/usage.md)), so test commits would land in the real remote.
 
@@ -40,11 +40,11 @@ If you work from a session that runs inside the workbench you are about to repla
 
   ```sh
   systemd-run --user --unit aw-install --collect --setenv=PATH="$PATH" --setenv=HOME="$HOME" \
-    sh -c './bin/agent-workbench install > /dev/shm/aw-install.log 2>&1'
+    sh -c './bin/magi-dock install > /dev/shm/aw-install.log 2>&1'
   ```
 
   Pass `PATH`: `install` records the caller's `PATH` for the service (see [docs/install.md](docs/install.md)), and the systemd user `PATH` usually lacks the directories where `claude` and `codex` live.
-- Afterwards check `agent-workbench status` and that `curl -H "Origin: http://127.0.0.1:17880" http://127.0.0.1:17880/api/agents/setup` finds both programs.
+- Afterwards check `magi-dock status` and that `curl -H "Origin: http://127.0.0.1:17880" http://127.0.0.1:17880/api/agents/setup` finds both programs.
 
 ## Tests
 
@@ -63,7 +63,7 @@ Optional acceptance scripts in `scripts/` use real agents or the real service:
 
 - `scripts/native-roundtrip.py` creates dedicated test sessions with your logged-in CLIs (small real usage).
 - `scripts/smoke.py --inference` runs it.
-- `scripts/lifecycle.py` **stops and replaces your own `agent-workbench.service`**; end your sessions first.
+- `scripts/lifecycle.py` **stops and replaces your own `magi-dock.service`**; end your sessions first.
 
 [docs/verification.md](docs/verification.md) records how each feature was verified.
 
@@ -73,8 +73,9 @@ Each fact lives in the one document that owns it; another document links to it r
 
 | Document | Owns |
 | --- | --- |
-| [README.md](README.md) | What Agent Workbench is, a quick install, and the index of documents |
+| [README.md](README.md) | What Magi Dock is, a quick install, upgrade prompt, and the index of documents |
 | [docs/install.md](docs/install.md) | Installing, the service, upgrading and uninstalling |
+| [docs/migration.md](docs/migration.md) | One-time migration from Agent Workbench (`<= v0.7.91`) to Magi Dock |
 | [docs/usage.md](docs/usage.md) | What the user sees and can do, and its limits |
 | [docs/architecture.md](docs/architecture.md) | How it is built: processes, records, store, API, security, and each feature's mechanism |
 | [docs/verification.md](docs/verification.md) | How each feature was verified |
@@ -101,8 +102,8 @@ The images in `docs/screenshots/` come from a demo project (`/dev/shm/aw-demo/ac
 ## Releases
 
 - `make dist` builds every archive, the `.deb` and `.rpm` packages and `checksums.txt` into `dist/` (a snapshot; needs Go and Node.js).
-- Pushing a tag `vX.Y.Z` runs the tests on Linux, macOS and Windows, then GoReleaser publishes the GitHub release.
+- To release, push a tag `vX.Y.Z` on `main`: the release workflow runs the tests once on Linux, macOS and Windows, and only when all pass does GoReleaser publish the GitHub release. That run is the check: don't dispatch CI on every platform or repeat the full suite before tagging. If it fails, nothing is published; deal with the failure then.
 - `make release-check` validates the GoReleaser configuration.
-- CI on `main` runs only on Linux, so check before tagging what only macOS and Windows catch: file names that differ only by case, paths compared through `/var` → `/private/var` and Windows short names, and templates with CRLF line endings (`.gitattributes` keeps LF). A CI-like local run keeps your own tools off `PATH`: `env -i PATH=/usr/bin:/bin HOME=<scratch dir outside /tmp> GOCACHE=… GOMODCACHE=… $(command -v go) test ./...`, with test servers run outside the repository.
+- CI on `main` runs only on Linux, so while writing the change, mind what only macOS and Windows catch: file names that differ only by case, paths compared through `/var` → `/private/var` and Windows short names, and templates with CRLF line endings (`.gitattributes` keeps LF). A CI-like local run keeps your own tools off `PATH`: `env -i PATH=/usr/bin:/bin HOME=<scratch dir outside /tmp> GOCACHE=… GOMODCACHE=… $(command -v go) test ./...`, with test servers run outside the repository.
 - Wait for one release workflow to finish before pushing the next tag. Release notes are GoReleaser's changelog; add highlights at the top with `gh release edit --notes-file`. Move a tag whose release never published only with the maintainer's OK.
 - Releasing does not install. Installing restarts the service and ends every running session, so leave updating to whoever runs that workbench unless they ask; then follow [Updating the workbench you are working in](#updating-the-workbench-you-are-working-in).

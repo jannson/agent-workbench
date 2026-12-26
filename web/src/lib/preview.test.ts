@@ -2,15 +2,17 @@ import { describe, expect, it } from "vitest";
 import { canonicalAddress, fileFrameSandbox, previewMode } from "./preview";
 
 const file = {
-  url: "http://p-0123abcd.agent.localhost:17880",
+  url: "http://p-0123abcd.magi.localhost:17880",
   fileUrl: "/__files/abc/report/index.html",
 };
-const service = { url: "http://p-0123abcd.agent.localhost:17880" };
+const service = { url: "http://p-0123abcd.magi.localhost:17880" };
 
 describe("previewMode", () => {
   it("uses the preview origin on the workbench computer's own address", () => {
-    expect(previewMode(file, "agent.localhost:17880")).toBe("origin");
-    expect(previewMode(service, "AGENT.localhost:17880")).toBe("origin");
+    expect(previewMode(file, "magi.localhost:17880")).toBe("origin");
+    expect(previewMode(service, "MAGI.localhost:17880")).toBe("origin");
+    // The address from before the Magi Dock rename is not the canonical one.
+    expect(previewMode(file, "agent.localhost:17880")).toBe("file");
   });
   it("opens files on the workbench's address everywhere else", () => {
     for (const host of [
@@ -22,7 +24,7 @@ describe("previewMode", () => {
   });
   it("cannot show dev servers away from the workbench computer", () => {
     expect(previewMode(service, "ai.example.com")).toBe("unavailable");
-    expect(canonicalAddress(service)).toBe("http://agent.localhost:17880");
+    expect(canonicalAddress(service)).toBe("http://magi.localhost:17880");
   });
 });
 

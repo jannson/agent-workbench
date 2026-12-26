@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testControlToken = "0123456789abcdef0123456789abcdef"
@@ -26,7 +27,10 @@ func controlRequest(s *Server, method, path, key string, body []byte) *httptest.
 
 func TestControlAPIIsLoopbackTokenOnlyAndOutsideBrowserBasePath(t *testing.T) {
 	manager, _ := fixture(t)
-	server, err := NewServerWithOptions(manager, nil, "agent.localhost:17880", "", ServerOptions{BasePath: "/moss", ControlToken: testControlToken})
+	if _, err := SaveBasePath(manager.store, "/moss"); err != nil {
+		t.Fatal(err)
+	}
+	server, err := NewServerWithOptions(manager, nil, "magi.localhost:17880", "", ServerOptions{ControlToken: testControlToken})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +67,7 @@ func TestControlAPIMutationsArePersistentlyIdempotent(t *testing.T) {
 	if err := manager.store.saveRoutine(routine); err != nil {
 		t.Fatal(err)
 	}
-	server, err := NewServerWithOptions(manager, nil, "agent.localhost:17880", "", ServerOptions{ControlToken: testControlToken})
+	server, err := NewServerWithOptions(manager, nil, "magi.localhost:17880", "", ServerOptions{ControlToken: testControlToken})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,5 +91,19 @@ func TestControlAPIMutationsArePersistentlyIdempotent(t *testing.T) {
 	var run RoutineRun
 	if err := json.Unmarshal(first.Body.Bytes(), &run); err != nil || run.ID == "" {
 		t.Fatalf("run=%+v err=%v", run, err)
+	}
+}
+
+func TestControlReceiptsArePrunedDuringHourlyTidy(t *testing.T) {
+	manager, _ := fixture(t)
+	old := time.Now().UTC().Add(-31 * 24 * time.Hour).Format(time.RFC3339)
+	recent := time.Now().UTC().Format(time.RFC3339)
+	if _, err := manager.store.db.Exec(`INSERT INTO control_receipts(id,payload_hash,status,response,created) VALUES('old','a','done','{}',?),('recent','b','done','{}',?)`, old, recent); err != nil {
+		t.Fatal(err)
+	}
+	manager.store.Tidy()
+	var count int
+	if err := manager.store.db.QueryRow(`SELECT count(*) FROM control_receipts`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("receipts=%d err=%v", count, err)
 	}
 }

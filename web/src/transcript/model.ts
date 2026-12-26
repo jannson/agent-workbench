@@ -19,11 +19,20 @@ export type Media =
   | { kind: "path"; path: string }
   | { kind: "url"; url: string }
   // Left out of the record sent to the page; upload: the workbench's copy,
-  // when it was added there.
-  | { kind: "omitted"; bytes?: number; upload?: string };
+  // when it was added there; later: it comes with the record, being read.
+  | { kind: "omitted"; bytes?: number; upload?: string; later?: boolean };
 
 export type StepStatus = "pending" | "in_progress" | "completed";
-export type Step = { text: string; status: StepStatus };
+export type Step = {
+  text: string;
+  status: StepStatus;
+  // On a team's board: who has the task (their session, if there is one),
+  // what it waits for, and files another task also writes.
+  who?: string;
+  session?: string;
+  waits?: string;
+  overlaps?: string;
+};
 
 export type Tool = {
   name: string;
@@ -95,17 +104,27 @@ export type Block = {
   questions?: AskQuestion[];
   // A message sent into a turn that was already running (steering).
   steered?: boolean;
+  // When it began to stream; `time` is when its record was written.
+  began?: string;
   // Claude: the steer's id while it waits for the turn's next step, and
   // whether the CLI can take it in now (send-now).
   steerId?: string;
   waiting?: boolean;
   canSendNow?: boolean;
+  // Claude did not continue the session under the account signed in now.
+  accountRefused?: boolean;
+  // A reply: what names it to the server when a session is forked from here
+  // (fork_at.go): Claude's record, the turn (Codex, DSH) or Antigravity's
+  // message.
+  cut?: string;
+  // Codex: a denial of its auto-review that the user can still allow once.
+  denied?: string;
   // Codex: a reply it dropped while writing it, when a message came into
   // its turn (a steer); no record keeps it (codex.ts).
   cutOff?: boolean;
 };
 
-export type Agent = "claude" | "codex" | "agy";
+export type Agent = "claude" | "codex" | "agy" | "dsh";
 
 export const record = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v)

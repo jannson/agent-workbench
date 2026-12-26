@@ -25,6 +25,7 @@ func TestMain(m *testing.M) {
 	// re-execing os.Args[0]) leave no /tmp directories behind if killed.
 	isolated := filepath.Join(os.TempDir(), fmt.Sprintf("aw-test-agy-nonexistent-%d", os.Getpid()))
 	defaultAgyHome = func() string { return isolated }
+	defaultDshHome = func() string { return filepath.Join(isolated, "dsh") }
 	// Starting a manager copies the global rules into the home folder.
 	globalRulesHome = func() (string, error) { return filepath.Join(isolated, "home"), nil }
 	os.Exit(m.Run())
@@ -151,7 +152,7 @@ func TestSecurityPreviewRange(t *testing.T) {
 	_ = os.WriteFile(outside, []byte("secret"), 0600)
 	_ = os.Symlink(outside, filepath.Join(root, "escape"))
 	session, _ := m.Create("claude", root, "preview")
-	s := pairedServer(m, fstest.MapFS{"index.html": {Data: []byte("app")}}, "agent.localhost:17880", "pair")
+	s := pairedServer(m, fstest.MapFS{"index.html": {Data: []byte("app")}}, "magi.localhost:17880", "pair")
 	if w := lan(t, s, "GET", "/api/sessions", "", nil); w.Code != 401 {
 		t.Fatal(w.Code)
 	}
@@ -284,7 +285,7 @@ func TestProxyCredentialIsolation(t *testing.T) {
 	defer up.Close()
 	m, _ := fixture(t)
 	v, _ := m.Create("codex", t.TempDir(), "")
-	p, err := m.CreatePreview(v.ID, "service", "", "", up.URL, "", 0, "agent.localhost:17880")
+	p, err := m.CreatePreview(v.ID, "service", "", "", up.URL, "", 0, "magi.localhost:17880")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +316,7 @@ func TestWebSocketUpgrade(t *testing.T) {
 	defer up.Close()
 	m, _ := fixture(t)
 	session, _ := m.Create("codex", t.TempDir(), "")
-	p, err := m.CreatePreview(session.ID, "service", "", "", up.URL, "", 0, "agent.localhost:17880")
+	p, err := m.CreatePreview(session.ID, "service", "", "", up.URL, "", 0, "magi.localhost:17880")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,7 +1,7 @@
 import { applyAgy } from "./agy";
+import { changesEvent } from "./changes";
 import { applyClaude } from "./claude";
 import { applyCodex } from "./codex";
-import { appPath } from "../lib/basePath";
 import {
   list,
   record,
@@ -12,6 +12,11 @@ import {
   type Tool,
   type WorkbenchEvent,
 } from "./model";
+
+// What sending says when Claude refused the session's account
+// (claude_start.go): the conversation has the whole story, with its buttons.
+export const ACCOUNT_REFUSED =
+  "Claude did not continue this session under the account signed in now";
 
 export type State = {
   keys: string[];
@@ -101,6 +106,8 @@ export class Draft {
   liveStart: number;
   // The record being applied ran here; blocks it produces inherit it.
   cwd?: string;
+  // When it was written: a block keeps the time of its first record.
+  time?: string;
   // Rows that gained subagent lines in this batch (see capChildren).
   private grew = new Set<string>();
   constructor(s: State) {
@@ -115,6 +122,8 @@ export class Draft {
     if (this.cwd && block.cwd === undefined)
       block = { ...block, cwd: this.cwd };
     const old = this.blocks.get(block.key);
+    if (this.time && !block.time)
+      block = { ...block, time: old?.time ?? this.time };
     const parent = block.parent ?? old?.parent;
     if (parent && block.tool) block = { ...block, tool: slimChild(block.tool) };
     if (old) {
@@ -150,6 +159,8 @@ export class Draft {
     const at = this.keys.indexOf(oldKey);
     if (at < 0) return this.upsert(block);
     const old = this.blocks.get(oldKey)!;
+    if (this.time && !block.time)
+      block = { ...block, time: old.time ?? this.time };
     this.blocks.delete(oldKey);
     const dup = this.keys.indexOf(block.key);
     if (dup >= 0 && dup !== at) {
@@ -309,6 +320,7 @@ export function applyEvent(d: Draft, e: WorkbenchEvent, ctx: Context) {
         // Still being written after all: not cut off.
         cutOff: old?.cutOff ? false : undefined,
         parent: text(data.parent) || undefined,
+        began: old?.began ?? e.time,
       });
       return;
     }
@@ -324,6 +336,50 @@ export function applyEvent(d: Draft, e: WorkbenchEvent, ctx: Context) {
         local: true,
         time: e.time,
       });
+      return;
+    case "changes": {
+      const block = changesEvent(data, e.seq);
+      d.remove(block.key);
+      d.upsert({ ...block, time: e.time });
+      return;
+    }
+    case "turn":
+      // The session went on: what was denied before stays so.
+      for (const key of d.keys)
+        if (d.get(key)?.denied) d.patch(key, { denied: "" });
+      return;
+    case "review_allowed": {
+      const key = "review:" + text(data.id);
+      const old = d.get(key);
+      if (!old) return;
+      d.patch(key, {
+        denied: "",
+        tone: "info",
+        text: `${old.text}\nAllowed once. ${data.running === true ? "Codex was told." : "Codex was told; send a message for it to go on."}`,
+      });
+      return;
+    }
+    case "account":
+      // Claude and a session of another account (claude_start.go).
+      d.remove("account");
+      d.upsert(
+        data.refused === true
+          ? {
+              key: "account",
+              kind: "error",
+              text: "This session was started with another account or an API key, so Claude did not continue it. Your message was not sent.",
+              accountRefused: true,
+              local: true,
+              time: e.time,
+            }
+          : {
+              key: "account",
+              kind: "notice",
+              text: "Continuing with the account signed in now.",
+              local: true,
+              time: e.time,
+            },
+      );
       return;
     case "error":
       d.upsert({
@@ -353,10 +409,12 @@ export function applyEvent(d: Draft, e: WorkbenchEvent, ctx: Context) {
         text(data.cwd) ||
         text(record(record(data.params).item).cwd) ||
         undefined;
+      d.time = e.time || undefined;
       if (ctx.agent === "claude") applyClaude(d, data, ctx);
       else if (ctx.agent === "codex") applyCodex(d, data, ctx);
       else applyAgy(d, data, ctx);
       d.cwd = undefined;
+      d.time = undefined;
       return;
   }
 }
@@ -428,10 +486,7 @@ export function withSending(
 
 // The images of a message sent from the page, by their address.
 function shownImages(v: unknown): Media[] | undefined {
-  const urls = list(v)
-    .map(text)
-    .filter(Boolean)
-    .map((url) => (url.startsWith("/api/") ? appPath(url) : url));
+  const urls = list(v).map(text).filter(Boolean);
   return urls.length ? urls.map((url) => ({ kind: "url", url })) : undefined;
 }
 
@@ -470,6 +525,8 @@ export function reconcile(s: State, tail: State): State | null {
       !b.local &&
       !b.streaming &&
       !b.cutOff &&
+      // A subagent's line is in the page only with the item that names it.
+      !b.parent &&
       !k.startsWith("s:") &&
       !k.startsWith("delta:")
     );
@@ -479,14 +536,32 @@ export function reconcile(s: State, tail: State): State | null {
   const blocks = new Map<string, Block>();
   for (const k of prefix) blocks.set(k, s.blocks.get(k)!);
   const keys = prefix.slice();
-  const overlaps = tail.keys.some((k) => blocks.has(k));
-  if (!overlaps && prefix.length) {
+  // A subagent's row and lines are written again by later turns: they do not
+  // tell where the tail starts.
+  const own = tail.keys.filter(
+    (k) => !k.startsWith("agent:") && !tail.blocks.get(k)!.parent,
+  );
+  const placed = own.length ? own : tail.keys;
+  const overlaps = placed.some((k) => blocks.has(k));
+  // A long turn's tail can start inside the turn: what came live before that
+  // stays.
+  const joins = live.indexOf(placed[0]);
+  if (!overlaps && joins > 0)
+    for (const k of live.slice(0, joins)) {
+      keys.push(k);
+      blocks.set(k, s.blocks.get(k)!);
+    }
+  else if (!overlaps && prefix.length && joins < 0) {
     // The tail is newer than everything loaded: start over from the tail.
     keys.length = 0;
     blocks.clear();
   }
   for (const k of tail.keys) {
-    const b = tail.blocks.get(k)!;
+    let b = tail.blocks.get(k)!;
+    // Codex's history has no times: keep the ones seen live.
+    const seen = s.blocks.get(k);
+    if (seen?.time || seen?.began)
+      b = { ...b, time: b.time ?? seen.time, began: b.began ?? seen.began };
     if (blocks.has(k)) blocks.set(k, mergeBlock(blocks.get(k)!, b));
     else {
       keys.push(k);
@@ -500,10 +575,14 @@ export function reconcile(s: State, tail: State): State | null {
     .map((k) => tail.blocks.get(k)!)
     .filter((b) => b.kind === "notice" && b.key.startsWith("notice:goal:"))
     .map((b) => b.text ?? "");
+  // The subagents whose lines the tail has; the others keep their live ones.
+  const told = new Set(tail.keys.map((k) => tail.blocks.get(k)!.parent));
   for (let i = 0; i < live.length; i++) {
     const b = s.blocks.get(live[i])!;
-    if (tail.blocks.has(b.key)) continue;
-    if (!b.streaming && !b.cutOff && (!b.local || b.kind === "user")) continue;
+    if (blocks.has(b.key)) continue;
+    const line = !!b.parent && blocks.has(b.parent) && !told.has(b.parent);
+    if (!line && !b.streaming && !b.cutOff && (!b.local || b.kind === "user"))
+      continue;
     if (
       b.kind === "notice" &&
       recorded.some((t) => b.text === t || !!b.text?.startsWith(t + "\n"))

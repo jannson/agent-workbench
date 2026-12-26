@@ -9,7 +9,7 @@ import {
   LocateFixed,
 } from "lucide-react";
 import type { Media } from "./model";
-import { apiPath } from "../lib/basePath";
+import { stripBase, withBase } from "../lib/base";
 
 // Preview hooks supplied by the workbench shell. Paths are relative to the
 // session working directory; loopback URLs open in the preview panel.
@@ -48,6 +48,14 @@ export type Env = {
   // The user decided about the plan here (kept planning, or implemented it
   // in a new session): it no longer needs them.
   dismissPlan?: () => void;
+  // Claude refused a session of another account: go on under the one signed
+  // in now, or in a fork.
+  continueAccount?: () => Promise<void>;
+  fork?: () => Promise<void>;
+  // Codex: allows once what its auto-review denied (Block.denied).
+  allowDenied?: (review: string) => Promise<void>;
+  // Forks the session up to and with a reply (Block.cut).
+  forkAt?: (cut: string) => Promise<void>;
   // A subagent's own transcript, once the session list has it: Claude's by
   // agent id, Codex's by thread; and opening it.
   subagentSession?: (ref: {
@@ -182,7 +190,7 @@ export const refusalHint = (status: number) =>
 
 // Asks the server why an image did not load.
 async function refusal(src: string) {
-  if (!/^\/api\/(media|thumb)\?/.test(src)) return 0;
+  if (!/^\/api\/(media|thumb)\?/.test(stripBase(src))) return 0;
   try {
     const r = await fetch(src, {
       headers: { Range: "bytes=0-0" },
@@ -429,13 +437,7 @@ export function Thumb({
 }
 
 // Images added in the page, kept by the workbench (composer/attachments.ts).
-const UPLOAD_NAME = /^[0-9a-f]{64}\.(png|jpg|webp)$/;
-const uploaded = (value: string) => {
-  const prefix = apiPath("uploads/");
-  return (
-    value.startsWith(prefix) && UPLOAD_NAME.test(value.slice(prefix.length))
-  );
-};
+const UPLOAD = /^\/api\/uploads\/[0-9a-f]{64}\.(png|jpg|webp)$/;
 const omittedText = (bytes?: number) =>
   "Image omitted" + (bytes ? ` (${Math.round(bytes / 1024)} KB)` : "");
 
@@ -455,8 +457,9 @@ export function MediaList({
   const slot = media.map((m) => {
     let item: ViewItem | null = null;
     if (m.kind === "data") item = { kind: "image", src: m.src, title: "Image" };
-    else if (m.kind === "url" && uploaded(m.url))
-      item = { kind: "image", src: m.url, title: "Image" };
+    else if (m.kind === "url" && UPLOAD.test(m.url))
+      // Saved by the server from its root (uploads.go).
+      item = { kind: "image", src: withBase(m.url), title: "Image" };
     else if (m.kind === "url" && /^(https?:|data:image\/)/i.test(m.url))
       // An inline image is named "Image", not by its data.
       item = {
@@ -464,12 +467,12 @@ export function MediaList({
         src: m.url,
         title: /^data:/i.test(m.url) ? "Image" : m.url,
       };
-    else if (m.kind === "omitted" && uploaded(apiPath("uploads/" + m.upload)))
+    else if (m.kind === "omitted" && UPLOAD.test("/api/uploads/" + m.upload))
       // Too large for the record sent here: the copy kept when it was added
       // in the page, if it is still kept.
       item = {
         kind: "image",
-        src: apiPath("uploads/" + m.upload),
+        src: withBase("/api/uploads/" + m.upload),
         title: "Image",
       };
     else if (m.kind === "path") {
@@ -512,6 +515,12 @@ export function MediaList({
           case "path":
             return <PathChip key={i} path={m.path} />;
           case "omitted":
+            if (m.later)
+              return (
+                <span key={i} className="media-missing">
+                  <ImageIcon size={13} /> Image not loaded yet
+                </span>
+              );
             return (
               <span key={i} className="media-missing">
                 <ImageOff size={13} /> {omittedText(m.bytes)}
@@ -527,11 +536,17 @@ export function MediaList({
 // Workspace media paths and URLs mentioned in plain output.
 const MENTION =
   /(https?:\/\/[^\s'"<>)\]]+)|((?:\/|\.\/)?[\w.@~-]+(?:\/[\w.@~-]+)*\.(?:png|jpe?g|gif|webp|avif|bmp|svg|mp4|webm|mov|html?|pdf))\b/gi;
+// A Markdown link or image: its target names the file. A label that is a
+// file name ([a.png](file:///w/out/a.png)) would count as a second, relative
+// path that is not there, and use up the list.
+const MD_LINK = /!?\[[^\]\n]*\]\(([^)\s]+)(?:\s+"[^"\n]*")?\)/g;
 
-export function mentions(text: string, cwd: string, max = 6) {
+// A reply shows up to 100 of the images it names (as thumbnails); a tool's
+// output, where a listing can name hundreds, shows the first few.
+export function mentions(text: string, cwd: string, max = 100) {
   const urls = new Set<string>();
   const paths = new Set<string>();
-  for (const m of text.matchAll(MENTION)) {
+  for (const m of text.replace(MD_LINK, " $1 ").matchAll(MENTION)) {
     if (m[1] && isLoopback(m[1])) urls.add(m[1].replace(/[.,;:]+$/, ""));
     else if (m[2]) {
       const rel = workspacePath(m[2], cwd);
@@ -542,10 +557,10 @@ export function mentions(text: string, cwd: string, max = 6) {
   return { urls: [...urls], paths: [...paths] };
 }
 
-export function Mentions({ text }: { text?: string }) {
+export function Mentions({ text, max }: { text?: string; max?: number }) {
   const env = useEnv();
   if (!text) return null;
-  const { urls, paths } = mentions(text, env.cwd);
+  const { urls, paths } = mentions(text, env.cwd, max);
   if (!urls.length && !paths.length) return null;
   const images = paths.filter(isMedia);
   const others = paths.filter((p) => !isMedia(p));

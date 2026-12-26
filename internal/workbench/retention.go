@@ -31,7 +31,7 @@ func (m *Manager) evictIdle() {
 		if r.proc != nil || len(r.pending) > 0 || len(r.queue) > 0 || len(r.previews) > 0 || len(r.steering) > 0 {
 			continue
 		}
-		if r.session.Attention != "" || r.asking || r.planReady || r.bufTimer != nil || r.fork != nil {
+		if r.session.Attention != "" || r.asking || r.planReady || r.bufTimer != nil || r.fork != nil || len(r.denied) > 0 {
 			continue
 		}
 		switch r.session.Status {
@@ -173,12 +173,16 @@ func (m *Manager) Tidy() {
 	if err := m.Reconcile(); err != nil {
 		fmt.Fprintln(os.Stderr, "reconcile sessions:", err)
 	}
+	if err := m.tidyHistoryPages(); err != nil {
+		fmt.Fprintln(os.Stderr, "tidy conversations' pages:", err)
+	}
 	// Routine runs: a month; runs that never reported back end.
 	m.tidyRoutines(time.Now())
 	// Who opened and ended terminals: a week, like the rest.
 	if err := m.pruneTerminalAudit(time.Now().Add(-eventRetention)); err != nil {
 		fmt.Fprintln(os.Stderr, "prune terminal audit:", err)
 	}
+	pruneDshCheckpoints(m.store.dir, time.Now().Add(-eventRetention))
 	// Images added for messages: a week after last use, 1 GB at most.
 	if n := m.uploads.Tidy(eventRetention, uploadsKeepBytes); n > 0 {
 		fmt.Fprintln(os.Stderr, "removed", n, "images added for messages")
@@ -222,9 +226,11 @@ func (m *Manager) Reconcile() error {
 	}
 	stmt.Close()
 	cut := time.Now().Add(-eventRetention).UTC().Format(time.RFC3339Nano)
+	// Not dsh's schedules: they name the folder of the session's tasks, which
+	// would be lost for good while another home is in use.
 	gone := `NOT IN (SELECT id FROM session_seen WHERE seen >= ?1)`
 	for _, q := range []string{
-		`DELETE FROM settings WHERE (key LIKE 'options:%' OR key LIKE 'telemetry:%' OR key LIKE 'goal:%' OR key LIKE 'fork:%') AND substr(key, instr(key, ':') + 1) ` + gone,
+		`DELETE FROM settings WHERE (key LIKE 'options:%' OR key LIKE 'telemetry:%' OR key LIKE 'goal:%' OR key LIKE 'team:%' OR key LIKE 'fork:%') AND substr(key, instr(key, ':') + 1) ` + gone,
 		`DELETE FROM cache WHERE key LIKE 'history_usage:%' AND substr(key, 15) ` + gone,
 		`DELETE FROM sessions WHERE id ` + gone,
 		`DELETE FROM session_activity WHERE id ` + gone,

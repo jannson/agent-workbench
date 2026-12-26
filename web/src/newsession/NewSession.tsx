@@ -1,10 +1,13 @@
+import { PixelChase } from "../components/pixel";
+import { startingMcp, startingVerb } from "../composer/StatusLine";
+import { warm } from "../lib/warm";
+import { useEngineStart } from "./engineStart";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ArrowUp, Loader2 } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { NewSessionOptions, type Options } from "../AgentControls";
 import { api } from "../lib/api";
-import { apiPath } from "../lib/basePath";
 import { randomUUID } from "../lib/uuid";
 import { newlineKey } from "../lib/newline";
 import {
@@ -32,10 +35,11 @@ import {
   type Assistant,
 } from "../lib/assistants";
 import { OPTION_KEYS } from "../agentOptions";
-import type { AgentId } from "../lib/agents";
+import { AGENT_IDS, agentLabel, agentName, type AgentId } from "../lib/agents";
 import { QuickStart } from "../assistants/QuickStart";
 import { AssistantHome } from "../assistants/lazy";
 import { CommandMenu } from "../composer/CommandMenu";
+import { useDismiss } from "../lib/dismiss";
 import {
   complete,
   freshRoute,
@@ -52,13 +56,14 @@ import {
   snippetTrigger,
   type Snippet,
 } from "../composer/snippets";
+import { apiUrl, storageKey } from "../lib/base";
 
-type Agent = "claude" | "codex" | "agy";
+type Agent = AgentId;
 const STORE = "workbench-new";
 
 function remembered(): { agent?: Agent; cwd?: string } {
   try {
-    return JSON.parse(localStorage.getItem(STORE) || "{}");
+    return JSON.parse(localStorage.getItem(storageKey(STORE)) || "{}");
   } catch {
     return {};
   }
@@ -73,6 +78,7 @@ export function NewSession({
   initialCwd,
   assistant,
   continues,
+  initialText,
   onCreated,
   onView,
   onEditSnippets,
@@ -87,6 +93,8 @@ export function NewSession({
   assistant?: Assistant;
   // The title of the session this new topic continues from.
   continues?: string;
+  // A message started for it (Ask Moss in the wiki), not sent.
+  initialText?: string;
   onCreated: (s: Session) => void;
   // Opens added images in the viewer.
   onView?: (items: ViewItem[], index: number) => void;
@@ -160,7 +168,7 @@ export function NewSession({
       setError(e instanceof Error ? e.message : String(e));
     }
   };
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initialText ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
@@ -179,7 +187,10 @@ export function NewSession({
   }, [text]);
   const remember = (next: { agent?: Agent; cwd?: string }) => {
     try {
-      localStorage.setItem(STORE, JSON.stringify({ ...remembered(), ...next }));
+      localStorage.setItem(
+        storageKey(STORE),
+        JSON.stringify({ ...remembered(), ...next }),
+      );
     } catch {}
   };
   const project = recent.find((p) => p.path === cwd);
@@ -211,7 +222,9 @@ export function NewSession({
   }, [!!st]);
   // "/" commands and "$" skills that work before the session exists
   // (docs/usage.md#new-sessions), for this agent and folder.
-  const catalogURL = `${apiPath(`agents/${agent}/commands`)}?cwd=${encodeURIComponent(cwd)}`;
+  const catalogURL = apiUrl(
+    `agents/${agent}/commands?cwd=${encodeURIComponent(cwd)}`,
+  );
   const t = busy || st ? null : trigger(text, caret, agent);
   const [catalog, setCatalog] = useState<{
     url: string;
@@ -236,6 +249,12 @@ export function NewSession({
       ? menuItems(commands, t)
       : [];
   const menuOpen = (!!st || !!t) && !dismissed;
+  // Typing opens the list again.
+  useDismiss(
+    menuOpen,
+    () => [input.current, input.current?.form?.querySelector(".command-menu")],
+    () => setDismissed(true),
+  );
   useEffect(() => setActive(0), [st?.query, t?.kind, t?.query]);
   const pick = (it: Item) => {
     if (st) return it.insert !== undefined && fill(it.insert);
@@ -357,12 +376,15 @@ export function NewSession({
       setBusy(false);
     }
   };
-  const agentName =
-    agent === "claude"
-      ? "Claude Code"
-      : agent === "codex"
-        ? "Codex"
-        : "Antigravity";
+  // While it is written, its engine starts; another agent, folder or
+  // permission makes it another engine.
+  const warmNew = () =>
+    cwd && warm(agent, "engines/warm", { agent, cwd, options });
+  const writing = !!text.trim() && !busy;
+  useEffect(() => {
+    if (writing) warmNew();
+  }, [writing, agent, cwd, options.permissions]);
+  const start = useEngineStart(busy, agent, cwd);
   return (
     <div className="new-session">
       <div className="new-hero">
@@ -375,7 +397,7 @@ export function NewSession({
                   : "A fresh conversation"
                 : "A new request"}
               {" · "}
-              {agentName}
+              {agentName(agent)}
             </p>
           </>
         ) : (
@@ -387,7 +409,7 @@ export function NewSession({
                   ? cwd.split("/").filter(Boolean).pop()
                   : "Choose a project")}
               {" · "}
-              {agentName}
+              {agentName(agent)}
             </p>
           </>
         )}
@@ -436,11 +458,12 @@ export function NewSession({
           rows={2}
           autoFocus
           aria-label="First message"
-          placeholder={`Describe a task for ${agentName}…`}
+          placeholder={`Describe a task for ${agentName(agent)}…`}
           value={text}
           disabled={busy}
           onChange={(e) => {
             setText(e.target.value);
+            if (e.target.value.trim()) warmNew();
             setCaret(e.target.selectionStart);
             setDismissed(false);
           }}
@@ -470,11 +493,6 @@ export function NewSession({
                 pick(shown[active]);
                 return;
               }
-              if (e.key === "Escape") {
-                e.preventDefault();
-                setDismissed(true);
-                return;
-              }
             }
             if (newlineKey(e)) return;
             if (e.key === "Enter" && !e.nativeEvent.isComposing) {
@@ -486,20 +504,15 @@ export function NewSession({
         <div className="composer-bottom">
           <AddFiles disabled={busy} onFiles={images.add} />
           <div className="agent-switch" role="radiogroup" aria-label="Agent">
-            {(["claude", "codex", "agy"] as Agent[]).map((a) => {
-              const name =
-                a === "claude"
-                  ? "Claude"
-                  : a === "codex"
-                    ? "Codex"
-                    : "Antigravity";
+            {AGENT_IDS.map((a) => {
+              const name = agentLabel(a);
               const why = agent === a ? undefined : unavailable(a);
               return (
                 <button
                   type="button"
                   role="radio"
                   aria-checked={agent === a}
-                  // Narrow screens show only the icon of agents not chosen.
+                  // Agents not chosen show only their icon.
                   aria-label={name}
                   title={why ? `${name}: ${why}` : name}
                   key={a}
@@ -592,7 +605,21 @@ export function NewSession({
           />
         )}
         <span className="new-hint">
-          {busy ? `Starting ${agentName}…` : "↵ start · ⇧↵ / Alt↵ new line"}
+          {busy ? (
+            <span className="starting-note" role="status">
+              <PixelChase size={8} />
+              {start.phase === "mcp" && start.mcpTotal
+                ? startingMcp({
+                    done: start.mcpDone ?? 0,
+                    total: start.mcpTotal,
+                    waiting: start.mcpWaiting,
+                  })
+                : startingVerb(agent)}
+              …
+            </span>
+          ) : (
+            "↵ start · ⇧↵ / Alt↵ new line"
+          )}
         </span>
       </div>
       {error && (

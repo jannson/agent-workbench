@@ -13,9 +13,10 @@ import {
   type Side,
   type Widths,
 } from "./layout/widths";
-import { Composer, type Attached } from "./composer/Composer";
+import { Composer, prefillDraft, type Attached } from "./composer/Composer";
+import { WikiView } from "./wiki/lazy";
 import { sessionToken, type Target } from "./composer/targets";
-import { apiPath } from "./lib/basePath";
+import { apiUrl, stripBase, withBase, storageKey } from "./lib/base";
 
 // What became of a message sent to steer (see Manager.Steer).
 type SteerResult = {
@@ -45,8 +46,11 @@ import {
   shouldRenew,
   type Live,
 } from "./lib/connection";
+import { Loading } from "./components/Loading";
 import { Appearance } from "./components/Appearance";
 import { NotifyToggle } from "./components/NotifyToggle";
+import { usePreferences } from "./composer/suggestion";
+import { detailOf } from "./components/DetailToggles";
 import { SuggestToggle } from "./components/SuggestToggle";
 import { notifyChange, notifyRun, useAttention } from "./attention";
 import { newDraft, type Draft, type RoutineRun } from "./routines/when";
@@ -58,11 +62,14 @@ import {
   ASSISTANT_SETTINGS_EVENT,
   latestFor,
   BROWSE_CATALOG_EVENT,
+  MAIN_NAME,
   mainStarters,
+  mossIn,
   newRoutine,
   NEW_ROUTINE_EVENT,
   OPEN_SESSION_EVENT,
   SET_UP_EVENT,
+  setUpAssistants,
   useAssistants,
   useChanges,
   type Assistant,
@@ -124,12 +131,19 @@ import {
   type ViewItem,
 } from "./transcript/media";
 import { MediaViewer } from "./media/MediaViewer";
-import { withSending } from "./transcript/reducer";
+import { ACCOUNT_REFUSED, withSending } from "./transcript/reducer";
 import { splitFiles } from "./transcript/files";
 import { ApprovalCard, type Decision } from "./approval/ApprovalCard";
-import { StatusLine, activity, turnClock } from "./composer/StatusLine";
+import {
+  StatusLine,
+  activity,
+  startingVerb,
+  turnClock,
+} from "./composer/StatusLine";
+import { agentName, deleteEffect } from "./lib/agents";
 import { GoalBar } from "./composer/GoalBar";
-import { goalChanged, useGoal } from "./composer/goal";
+import { goalChanged, useAims } from "./composer/goal";
+import { teamSteps } from "./composer/team";
 import { BackgroundTray } from "./composer/BackgroundTray";
 import {
   backgroundChanged,
@@ -153,6 +167,7 @@ import {
   RefreshCw,
   Settings,
   Archive,
+  EyeOff,
   Trash2,
   ExternalLink,
   CornerLeftUp,
@@ -164,6 +179,7 @@ import {
   ListChecks,
 } from "lucide-react";
 import { Button } from "./components/ui/button";
+import { DetailsPopup } from "./components/DetailsPopup";
 import { Input } from "./components/ui/input";
 
 import { Dialog, DialogContent, DialogTitle } from "./components/ui/dialog";
@@ -174,7 +190,8 @@ export default function App() {
   const [workspaces, setWorkspaces] = useState<string[]>([]);
   const [left, setLeft] = useState(
     () =>
-      localStorage.getItem("workbench-left") !== "false" && innerWidth > 850,
+      localStorage.getItem(storageKey("workbench-left")) !== "false" &&
+      innerWidth > 850,
   );
   const [connectionError, setConnectionError] = useState("");
   const [authReady, setAuthReady] = useState(false);
@@ -190,7 +207,9 @@ export default function App() {
     text: string;
     images: string[];
     at: number;
-    from: number;
+    // The rows there were: its echo is not one of them. (Not how many: the
+    // record's page may take the place of the kept one meanwhile.)
+    before: Set<string>;
   } | null>(null);
   // Images and videos open in the popup viewer.
   const [viewer, setViewer] = useState<{
@@ -238,7 +257,11 @@ export default function App() {
       cwd?: string;
       assistant?: Assistant;
       continues?: string;
+      // A message started for it (Ask Moss in the wiki).
+      text?: string;
     } | null>(null),
+    // The wiki browser, in place of the conversation (docs/architecture.md#wiki-browser).
+    [wiki, setWiki] = useState<{ path?: string; graph?: boolean } | null>(null),
     // "/snippets": the snippets file open in its dialog (docs/architecture.md#snippets).
     [editingSnippets, setEditingSnippets] = useState(false),
     [entries, setEntries] = useState<Entry[]>([]),
@@ -260,11 +283,15 @@ export default function App() {
     [port, setPort] = useState("5173"),
     [panel, setPanel] = useState(
       () =>
-        localStorage.getItem("workbench-right") !== "false" && innerWidth > 850,
+        localStorage.getItem(storageKey("workbench-right")) !== "false" &&
+        innerWidth > 850,
     );
-  useEffect(() => localStorage.setItem("workbench-left", String(left)), [left]);
   useEffect(
-    () => localStorage.setItem("workbench-right", String(panel)),
+    () => localStorage.setItem(storageKey("workbench-left"), String(left)),
+    [left],
+  );
+  useEffect(
+    () => localStorage.setItem(storageKey("workbench-right"), String(panel)),
     [panel],
   );
   useEffect(() => {
@@ -306,7 +333,7 @@ export default function App() {
   const running = ["running", "waiting", "starting"].includes(
     current?.status ?? "",
   );
-  const goal = useGoal(current?.id);
+  const { goal, team } = useAims(current?.id);
   const background = useBackground(current?.id);
   // Asked before putting an engine with background work to sleep.
   const [sleepAsk, setSleepAsk] = useState(false);
@@ -344,8 +371,10 @@ export default function App() {
   const pageBuild = useRef<string | undefined>(undefined);
   const externalEvent = useRef(transcript.external);
   externalEvent.current = transcript.external;
-  const catchError = (e: unknown) =>
-    setError(e instanceof Error ? e.message : String(e));
+  const catchError = (e: unknown) => {
+    const message = e instanceof Error ? e.message : String(e);
+    if (message.trim() !== ACCOUNT_REFUSED) setError(message);
+  };
   // The session's preview tabs, and the preview over the conversation.
   const previewTabs = usePreviewTabs(
     paired && active ? active : undefined,
@@ -478,8 +507,7 @@ export default function App() {
   useEffect(() => {
     if (!paired) return;
     const source = new EventSource(
-      apiPath("events") +
-        "?after=" +
+      apiUrl("events?after=") +
         streamCursor.current +
         "&session=" +
         encodeURIComponent(active),
@@ -741,10 +769,11 @@ export default function App() {
     routeSeq.current++;
     // Pushed only for a change of screen: a flag left set would make the
     // next change nobody asked for an entry of its own.
-    if (id !== selected.current || composing || notFound)
+    if (id !== selected.current || composing || notFound || wiki)
       navigating.current = "push";
     setNotFound(null);
     setComposing(null);
+    setWiki(null);
     setActive(id);
     // On narrow screens the sidebar overlays the conversation.
     if (innerWidth <= 850) setLeft(false);
@@ -926,6 +955,8 @@ export default function App() {
     dir: string,
     how: "push" | "replace" = "push",
     list = sessions,
+    // A message to start in its composer, not sent.
+    text?: string,
   ) => {
     const seq = ++routeSeq.current;
     return api<Opened>(
@@ -934,15 +965,18 @@ export default function App() {
     ).then((o) => {
       if (seq !== routeSeq.current) return;
       if (o.session) {
+        if (text) prefillDraft(o.session, text);
         selectSession(o.session);
         if (how === "replace") navigating.current = "replace";
       } else {
         navigating.current = how;
         setNotFound(null);
+        setWiki(null);
         const prev = o.previous && list.find((x) => x.id === o.previous);
         setComposing({
           assistant: o.assistant,
           continues: prev ? displayTitle(prev, sidebarPrefs.prefs) : undefined,
+          text,
         });
       }
       if (innerWidth <= 850) setLeft(false);
@@ -956,6 +990,7 @@ export default function App() {
   const showRoute = async (r: Route, list: Session[], loading: boolean) => {
     if (r.kind !== "assistant") routeSeq.current++;
     navigating.current = "replace";
+    if (r.kind !== "wiki") setWiki(null);
     // Nothing else stays open behind it (the header, the files panel).
     const missing = (reason?: string) => {
       setActive("");
@@ -976,6 +1011,10 @@ export default function App() {
         setComposing(null);
         setActive(r.id);
       } else missing();
+    } else if (r.kind === "wiki") {
+      setNotFound(null);
+      setComposing(null);
+      setWiki({ path: r.path, graph: r.graph });
     } else if (r.kind === "assistant") {
       const seq = routeSeq.current + 1;
       await openAssistantNow(r.dir, "replace", list).catch((e) => {
@@ -990,14 +1029,14 @@ export default function App() {
   };
   const applyRoute = async (list: Session[]) => {
     try {
-      await showRoute(parseRoute(location.pathname), list, true);
+      await showRoute(parseRoute(stripBase(location.pathname)), list, true);
     } finally {
       setRouted(true);
     }
   };
   useEffect(() => {
     const moved = () => {
-      const r = parseRoute(location.pathname);
+      const r = parseRoute(stripBase(location.pathname));
       // An unsaved edit in the preview panel keeps the page where it was.
       if (location.pathname !== shownPath.current && !mayLeave()) {
         history.pushState(null, "", shownPath.current);
@@ -1018,17 +1057,31 @@ export default function App() {
     setComposing(null);
     setActive(r.id);
   }, [sessions, notFound]);
+  // The wiki browser (docs/architecture.md#wiki-browser); push: a page of its own in the
+  // history, as following a link is.
+  const openWiki = (to: { path?: string; graph?: boolean }, push = true) => {
+    if (!wiki && !mayLeave()) return;
+    routeSeq.current++;
+    navigating.current = push ? "push" : "replace";
+    setNotFound(null);
+    setComposing(null);
+    if (!wiki && narrow()) setLeft(false);
+    setWiki(to);
+  };
   const goHome = () => {
     routeSeq.current++;
     navigating.current = "push";
     setNotFound(null);
     setComposing(null);
+    setWiki(null);
     setActive(homeSession(sessions));
   };
   // The continuous assistant whose ongoing topic is the open session.
   const topicOf = current
     ? assistantOf(assistantList.assistants, current.cwd)
     : undefined;
+  const { prefs: preferences } = usePreferences(paired);
+  const details = detailOf(preferences, !!topicOf);
   const ongoing =
     topicOf?.sessions === "continuous" && topicOf.current === current?.id
       ? topicOf
@@ -1040,8 +1093,10 @@ export default function App() {
       shownPath.current = location.pathname;
       return;
     }
-    const path = routePath(
-      screenRoute({ active, composing, ongoingDir: ongoing?.dir }),
+    const path = withBase(
+      routePath(
+        screenRoute({ active, composing, ongoingDir: ongoing?.dir, wiki }),
+      ),
     );
     const how = navigating.current;
     navigating.current = "replace";
@@ -1051,7 +1106,7 @@ export default function App() {
     const state = composing?.cwd ? { cwd: composing.cwd } : null;
     if (how === "push") history.pushState(state, "", path);
     else history.replaceState(state, "", path);
-  }, [routed, notFound, active, composing, ongoing?.dir]);
+  }, [routed, notFound, active, composing, ongoing?.dir, wiki]);
   // A continuous assistant's conversation that is getting long: offer a
   // fresh one (a new topic; docs/architecture.md#assistants), which also happens on its own each
   // morning and at 60% of the context.
@@ -1111,6 +1166,7 @@ export default function App() {
     routeSeq.current++;
     navigating.current = "push";
     setNotFound(null);
+    setWiki(null);
     setComposing({ cwd: dir });
     if (innerWidth <= 850) setLeft(false);
   };
@@ -1145,6 +1201,12 @@ export default function App() {
       .catch(catchError);
   const onFolder = (path: string, name: string, op: FolderTarget["op"]) =>
     setFolderOp({ path, name, op });
+  // Codex archives; the others' sessions can only be hidden here.
+  const canPutAway =
+    !!deleting &&
+    (deleting.agent === "codex"
+      ? !deleting.archived
+      : !sidebarPrefs.prefs.hidden.includes(deleting.id));
   const deleteSession = async (s: Session) => {
     setDeleteBusy(true);
     try {
@@ -1263,7 +1325,7 @@ export default function App() {
         text,
         images: attached.images.map((i) => i.url),
         at: Date.now(),
-        from: transcript.state.keys.length,
+        before: new Set(transcript.state.keys),
       });
     try {
       const res = await act("send", { text, queue, images, files });
@@ -1293,7 +1355,7 @@ export default function App() {
   const answerRef = useRef<(text: string) => Promise<void>>(async () => {});
   answerRef.current = (text) => sendMessage(text, running ? "steer" : "send");
   // Workbench "/" commands from the composer, and the plan choices.
-  const runCommand = async (name: string, args: string) => {
+  const runCommand = async (name: string, args: string, replaces?: string) => {
     if (!current) return;
     setError("");
     try {
@@ -1304,6 +1366,7 @@ export default function App() {
       }>(`sessions/${encodeURIComponent(current.id)}/command`, "POST", {
         name,
         args,
+        replaces,
       });
       // Settings commands show in the pills right away.
       if (res.options)
@@ -1324,6 +1387,8 @@ export default function App() {
       // /fork opens the new session.
       if (res.session) selectSession(res.session);
     } catch (e) {
+      // Refused over a goal the page did not know of: asked next time.
+      if (name === "goal") goalChanged(current.id);
       catchError(e);
       throw e;
     }
@@ -1351,8 +1416,54 @@ export default function App() {
       throw e;
     }
   };
-  const planRef = useRef({ runCommand, startFromPlan });
-  planRef.current = { runCommand, startFromPlan };
+  // Claude refused a session of another account; the user says to go on.
+  const continueAccount = async () => {
+    setError("");
+    try {
+      await act("continue-account");
+    } catch (e) {
+      catchError(e);
+    }
+  };
+  // A new session with the conversation up to a reply (forks.ts).
+  const forkAt = async (at: string) => {
+    if (!current) return;
+    setError("");
+    try {
+      const res = await api<{ session: string }>(
+        `sessions/${encodeURIComponent(current.id)}/fork`,
+        "POST",
+        { at },
+      );
+      await refresh();
+      selectSession(res.session);
+    } catch (e) {
+      catchError(e);
+    }
+  };
+  // Codex: what its auto-review denied, once.
+  const allowDenied = async (review: string) => {
+    if (!current) return;
+    setError("");
+    try {
+      await api(
+        `sessions/${encodeURIComponent(current.id)}/allow-denied`,
+        "POST",
+        { review },
+      );
+    } catch (e) {
+      catchError(e);
+    }
+  };
+  const planActions = {
+    runCommand,
+    startFromPlan,
+    continueAccount,
+    forkAt,
+    allowDenied,
+  };
+  const planRef = useRef(planActions);
+  planRef.current = planActions;
   // This session's subagents in the session list: rows link to them. A key,
   // so the page re-renders only when they change, not with each list update.
   const childKey = useMemo(
@@ -1383,9 +1494,11 @@ export default function App() {
           at,
         ),
       media: (path, base, stamp, thumb) =>
-        `${apiPath(thumb ? "thumb" : "media")}?session=${encodeURIComponent(active)}&path=${encodeURIComponent(path)}` +
-        (base ? `&base=${encodeURIComponent(base)}` : "") +
-        (stamp ? `&v=${encodeURIComponent(stamp)}` : ""),
+        apiUrl(
+          `${thumb ? "thumb" : "media"}?session=${encodeURIComponent(active)}&path=${encodeURIComponent(path)}` +
+            (base ? `&base=${encodeURIComponent(base)}` : "") +
+            (stamp ? `&v=${encodeURIComponent(stamp)}` : ""),
+        ),
       here,
       reveal: (path, base) =>
         void (
@@ -1402,8 +1515,8 @@ export default function App() {
         const id =
           current?.agent === "claude" && agentId
             ? `${current.id}:agent-${agentId}`
-            : current?.agent === "codex" && threadId
-              ? `codex:${threadId}`
+            : threadId && current
+              ? `${current.agent}:${threadId}`
               : "";
         return id && childKey.split("\n").includes(id) ? id : undefined;
       },
@@ -1425,6 +1538,16 @@ export default function App() {
                 `sessions/${encodeURIComponent(active)}/plan-dismiss`,
                 "POST",
               ).catch(() => {}),
+            continueAccount: () => planRef.current.continueAccount(),
+            fork: () => planRef.current.runCommand("fork", ""),
+            allowDenied: (review: string) =>
+              planRef.current.allowDenied(review),
+            // Not a subagent's: it goes on only in the session it is of. Nor
+            // a fork's that waits for its first message: it is not made yet.
+            forkAt:
+              current.parentId || !current.nativeId
+                ? undefined
+                : (cut: string) => planRef.current.forkAt(cut),
           }
         : {}),
     }),
@@ -1434,6 +1557,8 @@ export default function App() {
       current?.cwd,
       current?.readOnly,
       current?.archived,
+      current?.parentId,
+      current?.nativeId,
       current?.agent,
       current?.id,
       childKey,
@@ -1450,7 +1575,8 @@ export default function App() {
   const pendingSend = sending?.session === current?.id ? sending : null;
   useEffect(() => {
     if (!sending) return;
-    const echoed = transcript.state.keys.slice(sending.from).some((k) => {
+    const echoed = transcript.state.keys.some((k) => {
+      if (sending.before.has(k)) return false;
       const b = transcript.state.blocks.get(k)!;
       return (
         b.kind === "user" &&
@@ -1474,6 +1600,14 @@ export default function App() {
   );
   const starting =
     !!pendingSend && !["running", "waiting"].includes(current?.status ?? "");
+  const turnSince = !current
+    ? null
+    : starting
+      ? pendingSend!.at
+      : turnClock(
+          transcript.turnStarted,
+          lastSent.current?.session === current.id ? lastSent.current.at : null,
+        );
   const interruptRef = useRef<() => void>(() => {});
   interruptRef.current = () => {
     if (current && running && !current.readOnly)
@@ -1492,12 +1626,12 @@ export default function App() {
         setVerbose((v) => !v);
         return;
       }
-      // Esc interrupts like the CLI, unless a dialog, menu or approval owns the key.
+      // Esc interrupts like the CLI, unless a dialog or approval owns the key;
+      // an open popup took it already (lib/dismiss.ts).
       if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;
       const target = e.target as HTMLElement | null;
       if (
         document.querySelector("[role=dialog]") ||
-        document.querySelector("details.conversation-menu[open]") ||
         target?.closest(".approval")
       )
         return;
@@ -1506,8 +1640,17 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  const rightView: "side" | "outputs" | null =
-    current && sideOpen[current.id] ? "side" : panel ? "outputs" : null;
+  // The wiki is Moss's work: it loads once Moss is known to be there, and
+  // without Moss its address offers to set it up.
+  const hasMoss = mossIn(assistantList.assistants);
+  // The wiki browser has its own side: the panels stay as they were, hidden.
+  const rightView: "side" | "outputs" | null = wiki
+    ? null
+    : current && sideOpen[current.id]
+      ? "side"
+      : panel
+        ? "outputs"
+        : null;
   const openPanels = { left, right: !!rightView };
   // A preview gets the right panel's other width: half the window until
   // dragged; the side chat has its own too.
@@ -1543,10 +1686,13 @@ export default function App() {
       <main className="pair-screen">
         <div className="pair-card connecting-card">
           <div className="brand-mark" aria-hidden="true">
-            {connectionError ? <LogoMark scale={4} /> : <LogoConnecting />}
+            <LogoConnecting error={Boolean(connectionError)} />
           </div>
-          <p role={connectionError ? "alert" : "status"}>
-            {connectionError || "Connecting to Workbench…"}
+          <p
+            className="connecting-status"
+            role={connectionError ? "alert" : "status"}
+          >
+            {connectionError || "Connecting to Magi Dock…"}
           </p>
           {connectionError && (
             <Button onClick={() => void bootstrap()}>Reconnect</Button>
@@ -1559,17 +1705,17 @@ export default function App() {
       <main className="pair-screen">
         <div className="pair-card">
           <div className="brand-mark">
-            <LogoMark scale={3} />
+            <LogoMark />
           </div>
-          <p className="eyebrow">LOCAL AGENT CONTROL</p>
+          <p className="eyebrow">SG-00 · SLASSGEAR</p>
           <h1>
             Your agents,
             <br />
-            one workbench.
+            one dock.
           </h1>
           <p className="subtle">
             Enter the pairing code shown in Settings on the computer that runs
-            the workbench (it is also in the pairing-code file in its data
+            Magi Dock (it is also in the pairing-code file in its data
             directory).
           </p>
           <form
@@ -1606,11 +1752,42 @@ export default function App() {
           )}
           <div className="pair-foot">
             <span className="dot" />
-            LOCAL FIRST · LINUX
+            LOCAL FIRST · MAGI DOCK
           </div>
         </div>
       </main>
     );
+  // The sessions toggle, at the start of the conversation's heading and the
+  // wiki's.
+  const sessionsToggle = (
+    <Button
+      variant="ghost"
+      size="icon"
+      aria-label="Toggle sessions"
+      title={left ? "Hide sessions" : "Show sessions"}
+      onClick={() => {
+        // A drawer on a narrow screen: the right one makes way.
+        if (!left && narrow()) {
+          if (panel && !mayLeave()) return;
+          setPanel(false);
+          if (current) setSide(current.id, false);
+        }
+        setLeft(!left);
+      }}
+    >
+      <PanelLeft size={17} />
+      {!left && (waitingElsewhere || runsWaiting > 0) && (
+        <span
+          className="toggle-dot"
+          aria-label={
+            waitingElsewhere
+              ? "A session needs you"
+              : "Runs wait for your approval"
+          }
+        />
+      )}
+    </Button>
+  );
   return (
     <>
       <div
@@ -1652,7 +1829,7 @@ export default function App() {
             sessions={sessions}
             workspaces={workspaces}
             prefs={sidebarPrefs.prefs}
-            activeId={active}
+            activeId={wiki ? "" : active}
             onSelect={selectSession}
             onNew={openNewSession}
             onPrefs={sidebarPrefs.update}
@@ -1664,10 +1841,14 @@ export default function App() {
             assistants={assistantList.assistants}
             waitingRuns={waitingRuns}
             installedAgents={assistantList.installed}
-            openAssistantDir={composing?.assistant?.dir ?? topicOf?.dir ?? ""}
+            openAssistantDir={
+              wiki ? "" : (composing?.assistant?.dir ?? topicOf?.dir ?? "")
+            }
             assistantRoot={assistantList.root}
             assistantsReady={!!assistantList.loaded}
             onOpenAssistant={openAssistant}
+            wikiOpen={!!wiki}
+            onOpenWiki={() => openWiki({})}
             connection={footerConnection({
               here,
               open: signin.open,
@@ -1679,35 +1860,46 @@ export default function App() {
           />
         )}
         {/* Replies are styled like the agent's own terminal UI. */}
-        <main className="conversation" data-agent={current?.agent}>
+        {wiki && !hasMoss && (
+          <main className="conversation" aria-label="Wiki">
+            <header className="conversation-heading">
+              {sessionsToggle}
+              <div className="conversation-title">
+                <h2>Wiki</h2>
+              </div>
+            </header>
+            {assistantList.loaded && (
+              <div className="wiki-setup">
+                <p>
+                  {MAIN_NAME} keeps the wiki from your conversations. Set up{" "}
+                  {MAIN_NAME} to use it.
+                </p>
+                <Button onClick={setUpAssistants}>Set up {MAIN_NAME}</Button>
+              </div>
+            )}
+          </main>
+        )}
+        {wiki && hasMoss && (
+          <WikiView
+            route={wiki}
+            onRoute={openWiki}
+            onAsk={(text) =>
+              void openAssistantNow("main", "push", sessions, text).catch(
+                catchError,
+              )
+            }
+            view={view}
+            heading={sessionsToggle}
+          />
+        )}
+        <main
+          className="conversation"
+          data-agent={current?.agent}
+          // Kept, hidden, while the wiki shows in its place: its draft and panels stay.
+          style={wiki ? { display: "none" } : undefined}
+        >
           <header className="conversation-heading">
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Toggle sessions"
-              title={left ? "Hide sessions" : "Show sessions"}
-              onClick={() => {
-                // A drawer on a narrow screen: the right one makes way.
-                if (!left && narrow()) {
-                  if (panel && !mayLeave()) return;
-                  setPanel(false);
-                  if (current) setSide(current.id, false);
-                }
-                setLeft(!left);
-              }}
-            >
-              <PanelLeft size={17} />
-              {!left && (waitingElsewhere || runsWaiting > 0) && (
-                <span
-                  className="toggle-dot"
-                  aria-label={
-                    waitingElsewhere
-                      ? "A session needs you"
-                      : "Runs wait for your approval"
-                  }
-                />
-              )}
-            </Button>
+            {sessionsToggle}
             <div className="conversation-title" title={current?.cwd}>
               <h2>
                 {notFound
@@ -1768,180 +1960,176 @@ export default function App() {
                 <Info size={17} />
               </Button>
             )}
-            <details className="conversation-menu">
-              <summary aria-label="More actions" title="More actions">
-                <MoreHorizontal size={18} />
-              </summary>
-              <div className="conversation-menu-content">
-                {/* What applies to the open conversation, then the
+            <DetailsPopup
+              className="conversation-menu"
+              summary={
+                <summary aria-label="More actions" title="More actions">
+                  <MoreHorizontal size={18} />
+                </summary>
+              }
+            >
+              {(closeMenu) => (
+                <div className="conversation-menu-content">
+                  {/* What applies to the open conversation, then the
                     workbench's own settings (grouped). */}
-                {current && !composing && (
+                  {current && !composing && (
+                    <div
+                      className="menu-group"
+                      role="group"
+                      aria-label="This conversation"
+                    >
+                      <div className="menu-group-title">
+                        <span>This conversation</span>
+                        <span className="menu-status">
+                          {labels[current.status] ?? current.status}
+                        </span>
+                      </div>
+                      {current && !current.readOnly && !current.archived && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            closeMenu();
+                            scheduleFor(current);
+                          }}
+                        >
+                          <AlarmClock size={14} />
+                          Schedule message…
+                        </Button>
+                      )}
+                      {ongoing && !composing && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            closeMenu();
+                            startFresh(ongoing.dir);
+                          }}
+                          title="Starts a new conversation. What matters is kept in memory and open items carry over; do this when you change to an unrelated subject."
+                        >
+                          <MessageSquarePlus size={14} />
+                          Start fresh
+                        </Button>
+                      )}
+                      {topicOf?.memory === "wiki" && current && !composing && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            closeMenu();
+                            void api<{ started: boolean }>(
+                              `assistants/${topicOf.dir}/memory`,
+                              "POST",
+                            )
+                              .then((o) =>
+                                setMemoryNote(
+                                  o.started
+                                    ? "Updating memory from this conversation…"
+                                    : "Nothing new to remember since the last update.",
+                                ),
+                              )
+                              .catch(catchError);
+                          }}
+                        >
+                          <BookOpen size={14} />
+                          Update memory now
+                        </Button>
+                      )}
+                      {current && (
+                        <>
+                          {[
+                            {
+                              label: "Resume engine",
+                              action: "resume",
+                              icon: Play,
+                            },
+                            {
+                              label: "Interrupt turn",
+                              action: "interrupt",
+                              icon: Square,
+                            },
+                            { label: "Sleep", action: "sleep", icon: Moon },
+                            { label: "End session", action: "stop", icon: X },
+                          ].map(({ label, action, icon: Icon }) => (
+                            <Button
+                              key={action}
+                              variant="ghost"
+                              size="sm"
+                              disabled={
+                                busy ||
+                                current.readOnly ||
+                                current.archived ||
+                                // Nothing to stop between turns.
+                                (action === "interrupt" && !running)
+                              }
+                              onClick={() => {
+                                closeMenu();
+                                // Sleeping would stop the background work: ask.
+                                if (
+                                  action === "sleep" &&
+                                  (current.background ?? 0) > 0
+                                )
+                                  return setSleepAsk(true);
+                                void act(action).catch(() => {});
+                              }}
+                            >
+                              <Icon size={14} />
+                              {label}
+                            </Button>
+                          ))}
+                        </>
+                      )}
+                      <span className="menu-path">{current.cwd}</span>
+                    </div>
+                  )}
                   <div
                     className="menu-group"
                     role="group"
-                    aria-label="This conversation"
+                    aria-label="Magi Dock"
                   >
                     <div className="menu-group-title">
-                      <span>This conversation</span>
-                      <span className="menu-status">
-                        {labels[current.status] ?? current.status}
-                      </span>
+                      <span>Magi Dock</span>
                     </div>
-                    {current && !current.readOnly && !current.archived && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={(e) => {
-                          e.currentTarget
-                            .closest("details")
-                            ?.removeAttribute("open");
-                          scheduleFor(current);
-                        }}
-                      >
-                        <AlarmClock size={14} />
-                        Schedule message…
-                      </Button>
-                    )}
-                    {ongoing && !composing && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={(e) => {
-                          e.currentTarget
-                            .closest("details")
-                            ?.removeAttribute("open");
-                          startFresh(ongoing.dir);
-                        }}
-                        title="Starts a new conversation. What matters is kept in memory and open items carry over; do this when you change to an unrelated subject."
-                      >
-                        <MessageSquarePlus size={14} />
-                        Start fresh
-                      </Button>
-                    )}
-                    {topicOf?.memory === "wiki" && current && !composing && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={(e) => {
-                          e.currentTarget
-                            .closest("details")
-                            ?.removeAttribute("open");
-                          void api<{ started: boolean }>(
-                            `assistants/${topicOf.dir}/memory`,
-                            "POST",
-                          )
-                            .then((o) =>
-                              setMemoryNote(
-                                o.started
-                                  ? "Updating memory from this conversation…"
-                                  : "Nothing new to remember since the last update.",
-                              ),
-                            )
-                            .catch(catchError);
-                        }}
-                      >
-                        <BookOpen size={14} />
-                        Update memory now
-                      </Button>
-                    )}
-                    {current && (
-                      <>
-                        {[
-                          {
-                            label: "Resume engine",
-                            action: "resume",
-                            icon: Play,
-                          },
-                          {
-                            label: "Interrupt turn",
-                            action: "interrupt",
-                            icon: Square,
-                          },
-                          { label: "Sleep", action: "sleep", icon: Moon },
-                          { label: "End session", action: "stop", icon: X },
-                        ].map(({ label, action, icon: Icon }) => (
-                          <Button
-                            key={action}
-                            variant="ghost"
-                            size="sm"
-                            disabled={
-                              busy ||
-                              current.readOnly ||
-                              current.archived ||
-                              // Nothing to stop between turns.
-                              (action === "interrupt" && !running)
-                            }
-                            onClick={(e) => {
-                              e.currentTarget
-                                .closest("details")
-                                ?.removeAttribute("open");
-                              // Sleeping would stop the background work: ask.
-                              if (
-                                action === "sleep" &&
-                                (current.background ?? 0) > 0
-                              )
-                                return setSleepAsk(true);
-                              void act(action).catch(() => {});
-                            }}
-                          >
-                            <Icon size={14} />
-                            {label}
-                          </Button>
-                        ))}
-                      </>
-                    )}
-                    <span className="menu-path">{current.cwd}</span>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        closeMenu();
+                        newRoutine();
+                      }}
+                    >
+                      <AlarmClock size={14} />
+                      New routine…
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        closeMenu();
+                        openSettings("routines");
+                      }}
+                    >
+                      <ListChecks size={14} />
+                      Routines
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        closeMenu();
+                        openSettings();
+                      }}
+                    >
+                      <Settings size={14} />
+                      Settings
+                    </Button>
+                    <Appearance />
+                    <NotifyToggle />
+                    <SuggestToggle />
                   </div>
-                )}
-                <div className="menu-group" role="group" aria-label="Workbench">
-                  <div className="menu-group-title">
-                    <span>Workbench</span>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={(e) => {
-                      e.currentTarget
-                        .closest("details")
-                        ?.removeAttribute("open");
-                      newRoutine();
-                    }}
-                  >
-                    <AlarmClock size={14} />
-                    New routine…
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={(e) => {
-                      e.currentTarget
-                        .closest("details")
-                        ?.removeAttribute("open");
-                      openSettings("routines");
-                    }}
-                  >
-                    <ListChecks size={14} />
-                    Routines
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={(e) => {
-                      e.currentTarget
-                        .closest("details")
-                        ?.removeAttribute("open");
-                      openSettings();
-                    }}
-                  >
-                    <Settings size={14} />
-                    Settings
-                  </Button>
-                  <Appearance />
-                  <NotifyToggle />
-                  <SuggestToggle />
                 </div>
-              </div>
-            </details>
+              )}
+            </DetailsPopup>
             {current &&
               (() => {
                 const shown = rightView === "side";
@@ -2014,7 +2202,7 @@ export default function App() {
           )}
           {outdated && (
             <div className="update-banner" role="status">
-              Workbench was updated. Reload to use the new version.
+              Magi Dock was updated. Reload to use the new version.
               <Button size="sm" onClick={() => location.reload()}>
                 Reload
               </Button>
@@ -2047,8 +2235,34 @@ export default function App() {
                       transcript.approvals.size ? undefined : current.attention
                     }
                     verbose={verbose}
+                    details={details}
+                    running={
+                      starting ||
+                      running ||
+                      ["stopping", "external_running"].includes(current.status)
+                    }
+                    waiting={current.status === "waiting"}
+                    startedAt={turnSince}
+                    updating={transcript.updating}
+                    onRetry={transcript.retry}
                     hasMore={transcript.hasMore}
                     loadingEarlier={transcript.loadingEarlier}
+                    empty={
+                      transcript.loading &&
+                      !shownState.keys.length && (
+                        <Loading
+                          detail={
+                            current.agent === "agy"
+                              ? "Antigravity signs in and replays it the first time it is opened."
+                              : undefined
+                          }
+                        >
+                          {current.agent === "agy"
+                            ? "Reading this conversation from Antigravity…"
+                            : "Reading this conversation…"}
+                        </Loading>
+                      )
+                    }
                     onLoadEarlier={transcript.loadEarlier}
                   />
                 </EnvContext.Provider>
@@ -2059,13 +2273,7 @@ export default function App() {
                   <AgentIcon agent={current.agent} size={48} />
                   <h1>Start here.</h1>
                   <p>
-                    Send a task to start{" "}
-                    {current.agent === "claude"
-                      ? "Claude Code"
-                      : current.agent === "codex"
-                        ? "Codex"
-                        : "Antigravity"}
-                    .
+                    Send a task to start {agentName(current.agent)}.
                     <br />
                     Context and settings are managed by the local CLI.
                   </p>
@@ -2123,6 +2331,11 @@ export default function App() {
                   tasks={background}
                   readOnly={!!current.readOnly || !!current.archived}
                 />
+                <TodoPanel
+                  title="Team tasks"
+                  steps={teamSteps(team)}
+                  busy={running}
+                />
                 <TodoPanel steps={plan} busy={running} />
                 <QueueList
                   onView={view}
@@ -2150,21 +2363,12 @@ export default function App() {
                 <StatusLine
                   sessionId={current.id}
                   status={starting ? "starting" : current.status}
-                  startedAt={
-                    starting
-                      ? pendingSend!.at
-                      : turnClock(
-                          transcript.turnStarted,
-                          lastSent.current?.session === current.id
-                            ? lastSent.current.at
-                            : null,
-                        )
-                  }
+                  startedAt={turnSince}
                   verb={
                     starting
                       ? current.status === "idle"
                         ? "Sending"
-                        : `Starting ${current.agent === "codex" ? "Codex" : current.agent === "agy" ? "Antigravity" : "Claude"}`
+                        : startingVerb(current.agent)
                       : activity(transcript.state, current.status)
                   }
                   onBackground={moveToBackground}
@@ -2283,6 +2487,7 @@ export default function App() {
               workspaces={workspaces}
               prefs={sidebarPrefs.prefs}
               initialCwd={composing?.cwd}
+              initialText={composing?.text}
               // The live entry, so its card follows changes to its file.
               assistant={
                 composing?.assistant &&
@@ -2558,13 +2763,18 @@ export default function App() {
               implementPlan: undefined,
               implementPlanFresh: undefined,
               dismissPlan: undefined,
+              continueAccount: undefined,
+              fork: undefined,
+              forkAt: undefined,
+              allowDenied: undefined,
             }}
           >
             <SidePanel
               key={current.id}
               parent={current.id}
-              open={!!sideOpen[current.id]}
+              open={!wiki && !!sideOpen[current.id]}
               focus={sideFocus[current.id]}
+              details={details}
               onHide={() => setSide(current.id, false)}
               onLive={(status) => {
                 const id = current.id;
@@ -2621,13 +2831,12 @@ export default function App() {
               </DialogTitle>
               <p>
                 <strong>{displayTitle(deleting, sidebarPrefs.prefs)}</strong>{" "}
-                {deleting.agent === "agy"
-                  ? "will be deleted from Antigravity. This cannot be undone."
-                  : "will be deleted from Codex, including the Codex app and CLI. This cannot be undone."}
+                {deleteEffect(deleting.agent)}
               </p>
-              {!deleting.archived && (
+              {canPutAway && (
                 <p className="subtle">
-                  To keep it out of the way instead, archive it.
+                  To keep it out of the way instead,{" "}
+                  {deleting.agent === "codex" ? "archive" : "hide"} it.
                 </p>
               )}
               <div className="confirm-actions">
@@ -2638,18 +2847,23 @@ export default function App() {
                 >
                   Cancel
                 </Button>
-                {!deleting.archived && (
+                {canPutAway && (
                   <Button
                     variant="ghost"
                     disabled={deleteBusy}
                     onClick={() => {
                       const s = deleting;
                       setDeleting(null);
-                      archiveSession(s, true);
+                      if (s.agent === "codex") archiveSession(s, true);
+                      else void sidebarPrefs.update("hide", s.id);
                     }}
                   >
-                    <Archive size={14} />
-                    Archive
+                    {deleting.agent === "codex" ? (
+                      <Archive size={14} />
+                    ) : (
+                      <EyeOff size={14} />
+                    )}
+                    {deleting.agent === "codex" ? "Archive" : "Hide"}
                   </Button>
                 )}
                 <Button
@@ -2711,7 +2925,7 @@ export default function App() {
                   onChange={(e) => setTarget(e.target.value)}
                   placeholder="http://127.0.0.1:5173"
                 />
-                <div className="divider">Or start from Workbench</div>
+                <div className="divider">Or start from Magi Dock</div>
                 <label htmlFor="command">Start command</label>
                 <Input
                   id="command"

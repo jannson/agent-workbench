@@ -16,6 +16,8 @@ import {
   ArrowUpRight,
   ChevronRight,
   FileText,
+  GitFork,
+  RotateCw,
 } from "lucide-react";
 import { splitFiles } from "./files";
 import { routineLabel } from "../routines/when";
@@ -23,6 +25,7 @@ import { agentLabel, type AgentLabel } from "./agentMessage";
 import { api } from "../lib/api";
 import { openSessionLater } from "../lib/assistants";
 import { PixelChase } from "../components/pixel";
+import { Button } from "../components/ui/button";
 import {
   formatDuration,
   record,
@@ -47,7 +50,17 @@ import { AskCard } from "./AskCard";
 import { PlanPrompt } from "./PlanPrompt";
 import { pendingPlan } from "./plans";
 import { agyPendingPlan } from "./agy";
+import { forkPoints } from "./forks";
 import { attentionSource, rowOf } from "./locate";
+import {
+  itemOf,
+  progress,
+  marksOf,
+  withoutDetails,
+  type Detail,
+  type Item,
+  type Work,
+} from "./details";
 import { ATTENTION_SHORT } from "../attention";
 import type { Agent } from "./model";
 import {
@@ -66,6 +79,7 @@ const ESTIMATE: Record<string, number> = {
   notice: 28,
   error: 40,
   turn: 34,
+  work: 34,
 };
 
 export { formatDuration };
@@ -96,6 +110,8 @@ type RowProps = {
   ask?: AskState;
   // Codex's plan still waiting for a decision (plans.ts).
   planPrompt?: boolean;
+  // The last reply of a turn: a session can be forked here (forks.ts).
+  forkable?: boolean;
 };
 
 function Fold({
@@ -253,7 +269,7 @@ function Steps({ steps }: { steps: Step[] }) {
                 ? "◐"
                 : "☐"}
           </span>
-          <span>{s.text}</span>
+          <span className="step-text">{s.text}</span>
         </li>
       ))}
     </ul>
@@ -273,7 +289,7 @@ function ToolDetails({ tool, diff }: { tool: Tool; diff?: DiffLine[] }) {
         command === undefined && <InputView input={tool.input} />
       )}
       {tool.output && <Lines text={tool.output} />}
-      <Mentions text={tool.output} />
+      <Mentions text={tool.output} max={6} />
       <details className="raw">
         <summary>Native record</summary>
         <pre>{JSON.stringify(tool.raw ?? tool, null, 2).slice(0, 50000)}</pre>
@@ -519,7 +535,30 @@ function UserRow({ block, open, onToggle }: RowProps) {
   );
 }
 
-function AssistantRow({ block, ask }: RowProps) {
+function ForkHere({ cut }: { cut: string }) {
+  const { forkAt } = useEnv();
+  const [busy, setBusy] = useState(false);
+  if (!forkAt) return null;
+  return (
+    <button
+      type="button"
+      className="copy-button fork-here"
+      aria-label="Fork from here"
+      title="Fork from here: a new session with the conversation up to this reply. Files stay as they are now."
+      disabled={busy}
+      onClick={() => {
+        setBusy(true);
+        void forkAt(cut)
+          .catch(() => {})
+          .finally(() => setBusy(false));
+      }}
+    >
+      <GitFork size={12} />
+    </button>
+  );
+}
+
+function AssistantRow({ block, ask, forkable }: RowProps) {
   if (block.questions?.length && ask)
     return (
       <div className="row assistant">
@@ -556,6 +595,7 @@ function AssistantRow({ block, ask }: RowProps) {
         {!block.streaming && block.text && (
           <div className="row-actions">
             <CopyButton text={block.text} label="Copy message" />
+            {forkable && block.cut && <ForkHere cut={block.cut} />}
           </div>
         )}
       </div>
@@ -603,9 +643,32 @@ function PlanRow({ block, planPrompt }: RowProps) {
   );
 }
 
+// Codex's auto-review denied this; the user may allow just this, once.
+function AllowDenied({ review }: { review: string }) {
+  const { allowDenied } = useEnv();
+  const [busy, setBusy] = useState(false);
+  if (!allowDenied) return null;
+  return (
+    <button
+      type="button"
+      className="goal-action allow-denied"
+      disabled={busy}
+      onClick={() => {
+        setBusy(true);
+        void allowDenied(review)
+          .catch(() => {})
+          .finally(() => setBusy(false));
+      }}
+    >
+      Allow once
+    </button>
+  );
+}
+
 function NoticeRow({ block, open, onToggle }: RowProps) {
   const lines = (block.text ?? "").split("\n");
-  const long = lines.length > 6;
+  // What can be allowed is shown whole.
+  const long = lines.length > 6 && !block.denied;
   if (block.detail !== undefined)
     return (
       <div
@@ -674,6 +737,7 @@ function NoticeRow({ block, open, onToggle }: RowProps) {
             {open ? "Show less" : `… +${lines.length - 6} lines`}
           </button>
         )}
+        {block.denied && <AllowDenied review={block.denied} />}
       </div>
     </div>
   );
@@ -706,7 +770,10 @@ function RowBody(props: RowProps) {
       return (
         <div className="row error" role="alert">
           <span className="mark">✗</span>
-          <div className="body error-text-block">{props.block.text}</div>
+          <div className="body error-text-block">
+            {props.block.text}
+            {props.block.accountRefused && <AccountActions />}
+          </div>
         </div>
       );
     case "turn":
@@ -720,6 +787,131 @@ function RowBody(props: RowProps) {
   }
 }
 
+// What can be done when Claude does not continue a session of another
+// account: never by itself.
+function AccountActions() {
+  const env = useEnv();
+  const [busy, setBusy] = useState(false);
+  const run = (act: () => Promise<void>) => {
+    setBusy(true);
+    act()
+      .catch(() => {})
+      .finally(() => setBusy(false));
+  };
+  if (!env.continueAccount) return null;
+  return (
+    <div className="error-actions">
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={busy}
+        onClick={() => run(env.continueAccount!)}
+      >
+        Continue with this account
+      </Button>
+      {env.fork && (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={() => run(env.fork!)}
+        >
+          Fork
+        </Button>
+      )}
+    </div>
+  );
+}
+
+// The work behind a reply, folded (details.ts): how far it is while it
+// runs, what it took afterwards.
+export function WorkRow({
+  work,
+  open,
+  waiting,
+  startedAt,
+  onToggle,
+}: {
+  work: Work;
+  open: boolean;
+  // It waits for the user (an approval, a question).
+  waiting?: boolean;
+  startedAt?: number | null;
+  onToggle: (work: Work, open: boolean) => void;
+}) {
+  const env = useEnv();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!work.live || !startedAt) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [work.live, startedAt]);
+  const ms = work.live
+    ? startedAt
+      ? now - startedAt
+      : undefined
+    : work.durationMs;
+  const time = ms !== undefined && ms >= 1000 ? formatDuration(ms) : "";
+  const steps = work.steps
+    ? `${work.steps} step${work.steps === 1 ? "" : "s"}`
+    : "";
+  const thought = work.members.some((b) => b.kind === "thinking");
+  const head = work.live
+    ? [waiting ? "Waiting for you" : "Working", time, steps]
+    : work.interrupted
+      ? ["Interrupted", time, steps]
+      : [
+          time
+            ? // A stretch between two texts can be thinking alone.
+              work.since !== undefined && thought && !work.steps
+              ? `Thought for ${time}`
+              : `Worked for ${time}`
+            : work.steps
+              ? "Worked"
+              : thought
+                ? "Thought"
+                : "Details",
+          steps,
+        ];
+  const { said, step } = work.live
+    ? progress(work, env.cwd)
+    : { said: "", step: "" };
+  return (
+    <div className={"row work" + (work.live ? " live" : "")}>
+      <span className="mark">
+        {work.live && !waiting ? <PixelChase size={8} /> : "✻"}
+      </span>
+      <div className="body">
+        <button
+          type="button"
+          className="work-head"
+          aria-expanded={open}
+          title={open ? "Hide the details" : "Show the details"}
+          onClick={() => onToggle(work, !open)}
+        >
+          <span className="work-line">
+            {head.filter(Boolean).join(" · ")}
+            <ChevronRight
+              size={12}
+              className={open ? "fold-chevron open" : "fold-chevron"}
+            />
+          </span>
+          {!open && (said || step) && (
+            <span className="work-now">
+              {said && <span className="work-said">{said}</span>}
+              {step && <span className="work-step">{step}</span>}
+            </span>
+          )}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// Pages loaded unasked while the folded conversation does not fill the view.
+const MAX_FILL = 5;
+
 // How many earlier pages to load looking for a question asked before them.
 const MAX_HUNT = 20;
 
@@ -728,8 +920,15 @@ export function Timeline({
   agent,
   attention,
   verbose,
+  details = "everything",
+  running = false,
+  waiting,
+  startedAt,
+  updating,
+  onRetry,
   hasMore,
   loadingEarlier,
+  empty,
   onLoadEarlier,
 }: {
   state: State;
@@ -738,8 +937,20 @@ export function Timeline({
   // pending in the cards under the timeline is left out by the caller.
   attention?: string;
   verbose: boolean;
+  // How much shows; the rest is folded (details.ts).
+  details?: Detail;
+  // The session's turn goes on, waits for the user, and since when.
+  running?: boolean;
+  waiting?: boolean;
+  startedAt?: number | null;
+  // What shows is the page kept from the last time: the record is being
+  // read behind it, or could not be. Nothing in it can be answered.
+  updating?: "reading" | "failed";
+  onRetry?: () => void;
   hasMore: boolean;
   loadingEarlier: boolean;
+  // Over the timeline while it has nothing to show yet.
+  empty?: React.ReactNode;
   onLoadEarlier: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -747,18 +958,28 @@ export function Timeline({
   // by session).
   const diagrams = useRef<DiagramCache | null>(null);
   diagrams.current ??= new DiagramCache();
-  const { rows, kids } = useMemo(() => layout(state), [state]);
+  const { rows: blocks, kids } = useMemo(() => layout(state), [state]);
   const asks = useMemo(
-    () => askStates(state.keys.map((k) => state.blocks.get(k)!)),
-    [state],
+    () =>
+      askStates(updating ? [] : state.keys.map((k) => state.blocks.get(k)!)),
+    [state, updating],
+  );
+  const forks = useMemo(
+    () =>
+      forkPoints(
+        updating ? [] : state.keys.map((k) => state.blocks.get(k)!),
+        running,
+      ),
+    [state, running, updating],
   );
   // Each agent shows a plan that waits for a decision its own way.
   const planKey = useMemo(() => {
+    if (updating) return undefined;
     const blocks = state.keys.map((k) => state.blocks.get(k)!);
     return agent === "agy"
       ? agyPendingPlan(blocks, attention === "plan")
       : pendingPlan(blocks);
-  }, [state, agent, attention]);
+  }, [state, agent, attention, updating]);
   const source = useMemo(
     () =>
       attentionSource(
@@ -780,6 +1001,38 @@ export function Timeline({
       }),
     [],
   );
+  const stick = useRef(true);
+  // Folded work the user opened, by the blocks it had then: it stays open as
+  // it grows at either end.
+  const [openWork, setOpenWork] = useState<Set<string>>(() => new Set());
+  const isOpen = useCallback(
+    (w: Work) => verbose || marksOf(w).some((k) => openWork.has(k)),
+    [verbose, openWork],
+  );
+  const rows = useMemo<Item[]>(
+    () =>
+      details === "everything"
+        ? blocks.map((b) => ({ key: b.key, kind: b.kind, block: b }))
+        : withoutDetails(blocks, {
+            level: details,
+            running,
+            asks,
+            planKey,
+            isOpen,
+          }),
+    [details, blocks, running, asks, planKey, isOpen],
+  );
+  const toggleWork = useCallback((w: Work, on: boolean) => {
+    // Opened to be read from its start; work still going on is followed.
+    if (on && !w.live) stick.current = false;
+    setOpenWork((s) => {
+      const next = new Set(s);
+      const marks = marksOf(w);
+      for (const k of marks) next.delete(k);
+      if (on) for (const k of marks) next.add(k);
+      return next;
+    });
+  }, []);
   const virtual = useVirtualizer({
     count: rows.length,
     getScrollElement: () => ref.current,
@@ -787,14 +1040,13 @@ export function Timeline({
     overscan: 8,
     getItemKey: (i) => rows[i].key,
   });
-  const stick = useRef(true);
   const [behind, setBehind] = useState(false);
   const [nearTop, setNearTop] = useState(true);
   const earlier = useRef({ hasMore, loadingEarlier, onLoadEarlier });
   earlier.current = { hasMore, loadingEarlier, onLoadEarlier };
   const total = virtual.getTotalSize();
-  const last = rows[rows.length - 1];
-  const first = rows[0]?.key;
+  const last = blocks[blocks.length - 1];
+  const first = blocks[0]?.key;
 
   // The row of what the session waits for, and where it is from the view.
   const sourceRow = source ? rowOf(source, state.blocks, rows) : -1;
@@ -893,17 +1145,39 @@ export function Timeline({
   const unloaded =
     attention === "question" && !source && (hasMore || hunt > 0 || missed);
 
-  // Keep the reading position when an older page is prepended.
+  // Keep the reading position when an older page is prepended, or the first
+  // rows go.
+  const reading = useRef<{ key: string; into: number } | null>(null);
   const previousFirst = useRef(first);
   useLayoutEffect(() => {
     const before = previousFirst.current;
     previousFirst.current = first;
     const el = ref.current;
     if (!el || !before || before === first) return;
-    const index = rows.findIndex((r) => r.key === before);
+    const index = itemOf(rows, before);
     if (index > 0)
       el.scrollTop += virtual.getOffsetForIndex(index, "start")?.[0] ?? 0;
+    else if (index < 0 && !stick.current && reading.current) {
+      // The page read took the place of the kept one and starts later.
+      const { key, into } = reading.current;
+      const at = rows.findIndex((r) => r.key === key);
+      if (at >= 0)
+        el.scrollTop =
+          (virtual.getOffsetForIndex(at, "start")?.[0] ?? 0) + into;
+    }
   }, [first]);
+
+  // Folded, a page of history may be a few lines: load until the view is
+  // full (there is nothing to scroll up for more otherwise).
+  const filled = useRef(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (details === "everything" || !el || !hasMore || loadingEarlier) return;
+    if (!el.clientHeight || total >= el.clientHeight) return;
+    if (filled.current >= MAX_FILL) return;
+    filled.current++;
+    onLoadEarlier();
+  }, [details, total, first, hasMore, loadingEarlier]);
 
   // Follow new output only while the reader is at the bottom.
   useLayoutEffect(() => {
@@ -919,6 +1193,10 @@ export function Timeline({
     if (!el) return;
     stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
     setNearTop(el.scrollTop < 400);
+    const seen = virtual.getVirtualItems().find((v) => v.end > el.scrollTop);
+    reading.current = seen
+      ? { key: rows[seen.index].key, into: el.scrollTop - seen.start }
+      : null;
     if (stick.current) setBehind(false);
     const e = earlier.current;
     if (el.scrollTop < 150 && e.hasMore && !e.loadingEarlier) e.onLoadEarlier();
@@ -927,6 +1205,7 @@ export function Timeline({
   return (
     <DiagramCacheContext.Provider value={diagrams.current}>
       <div className="timeline-wrap">
+        {empty}
         <div ref={ref} className="timeline" onScroll={onScroll}>
           {((hasMore && nearTop) || loadingEarlier) && (
             <div className="load-earlier">
@@ -943,28 +1222,44 @@ export function Timeline({
           )}
           <div className="timeline-inner" style={{ height: total }}>
             {virtual.getVirtualItems().map((v) => {
-              const b = rows[v.index];
+              const item = rows[v.index];
+              const b = item.block;
               return (
                 <div
                   key={v.key}
                   data-index={v.index}
-                  data-key={b.key}
+                  data-key={item.key}
                   ref={virtual.measureElement}
                   className={
                     "vrow after-" +
                     (rows[v.index - 1]?.kind ?? "none") +
-                    (b.key === located ? " located" : "")
+                    (item.key === located ? " located" : "")
                   }
                   style={{ transform: `translateY(${v.start}px)` }}
                 >
-                  <Row
-                    block={b}
-                    kids={kids.get(b.key)}
-                    open={verbose || open.has(b.key)}
-                    onToggle={toggle}
-                    ask={asks.get(b.key)}
-                    planPrompt={b.key === planKey}
-                  />
+                  {item.work && (
+                    <WorkRow
+                      work={item.work}
+                      open={isOpen(item.work)}
+                      waiting={waiting}
+                      startedAt={
+                        item.work.since ??
+                        (item.work.later ? undefined : startedAt)
+                      }
+                      onToggle={toggleWork}
+                    />
+                  )}
+                  {b && (
+                    <Row
+                      block={b}
+                      kids={kids.get(b.key)}
+                      open={verbose || open.has(b.key)}
+                      onToggle={toggle}
+                      ask={asks.get(b.key)}
+                      planPrompt={b.key === planKey}
+                      forkable={forks.has(b.key)}
+                    />
+                  )}
                 </div>
               );
             })}
@@ -997,7 +1292,17 @@ export function Timeline({
             </span>
           </button>
         )}
-        {behind && (
+        {updating === "reading" && !behind && (
+          <div className="timeline-updating" role="status">
+            Updating…
+          </div>
+        )}
+        {updating === "failed" && (
+          <button type="button" className="new-output" onClick={onRetry}>
+            <RotateCw size={13} /> Shown as last seen · Try again
+          </button>
+        )}
+        {behind && updating !== "failed" && (
           <button
             type="button"
             className="new-output"

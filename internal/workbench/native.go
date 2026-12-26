@@ -23,6 +23,7 @@ type NativeCatalog struct {
 	paths                          map[string]string
 	updated                        time.Time
 	CodexHome, ClaudeHome, AgyHome string
+	DshHome                        string
 	// Where Codex keeps its databases, when not in its home
 	// (CODEX_SQLITE_HOME).
 	CodexSQLiteHome string
@@ -45,7 +46,17 @@ type NativeCatalog struct {
 	agyPaths        map[string]string
 	agySeen         string
 	agyHistoryCache map[string]agyCachedHistory
-	byID            map[string]int
+	// dsh's records: what the list needs of each, by path (kept across
+	// restarts), and the ones pages look at (dsh_native.go).
+	dshFiles   map[string]dshFile
+	dshRows    []Session
+	dshPaths   map[string]string
+	dshRecords map[string]*dshRecord
+	dshKept    dshIndexKeeper
+	// What a dsh turn changed, as kept when it did (dsh_changes.go).
+	dshChanges func(session, id string) json.RawMessage
+	dshSaved   time.Time
+	byID       map[string]int
 
 	// Histories read through ACP kept across restarts (the manager's
 	// store), and the loads under way, so one session/load serves all.
@@ -67,8 +78,7 @@ func NewNativeCatalog() *NativeCatalog {
 	if b == "" {
 		b = filepath.Join(home, ".claude")
 	}
-	c := defaultAgyHome()
-	return &NativeCatalog{CodexHome: a, ClaudeHome: b, AgyHome: c, CodexSQLiteHome: os.Getenv("CODEX_SQLITE_HOME"), paths: map[string]string{}, startCodex: startCodexClient, startAgy: startAgyClient}
+	return &NativeCatalog{CodexHome: a, ClaudeHome: b, AgyHome: defaultAgyHome(), DshHome: defaultHome("dsh"), CodexSQLiteHome: os.Getenv("CODEX_SQLITE_HOME"), paths: map[string]string{}, startCodex: startCodexClient, startAgy: startAgyClient}
 }
 
 // codexStatePath is Codex's thread index.
@@ -123,17 +133,22 @@ func (c *NativeCatalog) refreshLocked() error {
 	claudeChanged := c.claudeRowsLocked()
 	agyChanged, _ := c.agyRowsLocked()
 	c.updated = time.Now()
-	if !codexChanged && !claudeChanged && !agyChanged && c.cached != nil {
+	dshChanged := c.dshRowsLocked()
+	if !codexChanged && !claudeChanged && !agyChanged && !dshChanged && c.cached != nil {
 		return nil
 	}
-	out := make([]Session, 0, len(c.codexRows)+len(c.claudeOrder)+len(c.agyRows))
+	out := make([]Session, 0, len(c.codexRows)+len(c.claudeOrder)+len(c.agyRows)+len(c.dshRows))
 	out = append(out, c.codexRows...)
 	out = append(out, c.agyRows...)
+	out = append(out, c.dshRows...)
 	paths := make(map[string]string, cap(out))
 	for id, p := range c.codexPaths {
 		paths[id] = p
 	}
 	for id, p := range c.agyPaths {
+		paths[id] = p
+	}
+	for id, p := range c.dshPaths {
 		paths[id] = p
 	}
 	for _, f := range c.claudeOrder {
@@ -590,6 +605,9 @@ func (c *NativeCatalog) Busy(s Session) bool {
 		return fileLocked(filepath.Join(c.CodexHome, "thread-writer-locks", s.NativeID+".lock"))
 	case "agy":
 		return fileLocked(filepath.Join(c.AgyHome, "presence", s.NativeID+".lock"))
+	case "dsh":
+		lock := c.dshLock(s.ID)
+		return lock != "" && fileLocked(lock)
 	default:
 		return c.ClaudeBusyExcept(s, nil)
 	}
@@ -733,6 +751,9 @@ func (c *NativeCatalog) HistoryWithState(s Session, before string, limit int, ow
 	if s.Agent == "agy" {
 		return c.agyHistory(s, before, limit, own, running)
 	}
+	if s.Agent == "dsh" {
+		return c.dshHistory(s, before, limit)
+	}
 	if s.Agent == "codex" {
 		page, err := c.codexHistory(s, before, limit)
 		if err != nil {
@@ -755,23 +776,29 @@ func (c *NativeCatalog) HistoryWithState(s Session, before string, limit int, ow
 		}
 		return page, err
 	}
+	path, err := c.findTranscript(s.ID)
+	if err != nil {
+		return HistoryPage{}, err
+	}
+	return readClaudeHistory(path, s, before, limit)
+}
+
+// findTranscript is where a Claude session's transcript is.
+func (c *NativeCatalog) findTranscript(id string) (string, error) {
 	c.mu.Lock()
-	path := c.paths[s.ID]
-	if path == "" {
+	defer c.mu.Unlock()
+	if c.paths[id] == "" {
 		// Claude names a new session seconds before it writes the
 		// transcript; the list read in between must not hide it for 5 s.
 		c.updated = time.Time{}
 		if err := c.refreshLocked(); err != nil {
-			c.mu.Unlock()
-			return HistoryPage{}, err
+			return "", err
 		}
-		path = c.paths[s.ID]
 	}
-	c.mu.Unlock()
-	if path == "" {
-		return HistoryPage{}, errNoTranscript
+	if c.paths[id] == "" {
+		return "", errNoTranscript
 	}
-	return readClaudeHistory(path, s, before, limit)
+	return c.paths[id], nil
 }
 
 // errNoTranscript: no Claude transcript for the session (yet).
@@ -811,6 +838,7 @@ type codexClient struct {
 	// readErr is why reading its output stopped, set before lines closes.
 	readErr error
 	mu      sync.Mutex
+	asked   int
 }
 
 // startCodexClient starts the codex on PATH, as the workbench's own
@@ -862,6 +890,10 @@ func startCodexClientWith(run agentRun, name string) (*codexClient, error) {
 func (c *codexClient) request(id, method string, params any) (map[string]any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Never the same twice: a late answer to a request that timed out is not
+	// taken for the answer to a later one.
+	c.asked++
+	id += "-" + strconv.Itoa(c.asked)
 	if err := c.enc.Encode(map[string]any{"id": id, "method": method, "params": params}); err != nil {
 		return nil, err
 	}
@@ -919,77 +951,16 @@ func (c *NativeCatalog) codexHistory(s Session, before string, limit int) (Histo
 	return page, err
 }
 
-func codexHistoryPage(request codexRequest, s Session, before string, limit int) (HistoryPage, error) {
-	// Turns are listed newest first; the opaque Codex cursor pages toward older turns.
-	var turns []any
-	cursor := strings.TrimPrefix(before, "codex:")
-	legacy := strings.HasPrefix(before, "legacy:")
-	next := ""
-	if !legacy {
-		count := 0
-		for {
-			params := map[string]any{"threadId": s.NativeID, "limit": 10, "sortDirection": "desc", "itemsView": "full"}
-			if cursor != "" {
-				params["cursor"] = cursor
-			}
-			page, e := request("turns", "thread/turns/list", params)
-			if e != nil {
-				if cursor != "" {
-					return HistoryPage{}, e
-				}
-				legacy = true
-				break
-			}
-			data, _ := page["data"].([]any)
-			for _, turn := range data {
-				turns = append(turns, turn)
-				items, _ := obj(turn)["items"].([]any)
-				count += len(items) + 1
-			}
-			next = str(page["nextCursor"])
-			cursor = next
-			if next == "" || count >= limit {
-				break
-			}
-		}
-		for i, j := 0, len(turns)-1; i < j; i, j = i+1, j-1 {
-			turns[i], turns[j] = turns[j], turns[i]
-		}
-	}
-	if legacy {
-		read, e := request("legacy", "thread/read", map[string]any{"threadId": s.NativeID, "includeTurns": true})
-		if e != nil {
-			return HistoryPage{}, e
-		}
-		turns, _ = obj(read["thread"])["turns"].([]any)
-	}
-	events := codexTurnEvents(s, turns)
-	if !legacy {
-		events = withCodexSubagents(request, s, turns, events)
-	}
-	if legacy {
-		start, end := pageBounds(len(events), strings.TrimPrefix(before, "legacy:"), limit)
-		page := HistoryPage{Events: events[start:end], HasMore: start > 0}
-		if start > 0 {
-			page.Before = "legacy:" + strconv.Itoa(start)
-		}
-		return page, nil
-	}
-	page := HistoryPage{Events: events, HasMore: next != ""}
-	if next != "" {
-		page.Before = "codex:" + next
-	}
-	return page, nil
-}
-
 // codexTurnEvents renders chronological Codex turns as history events: each
-// item, then the turn summary.
+// item, then the turn summary. A page can hold part of a turn
+// (codex_history.go).
 func codexTurnEvents(s Session, turns []any) []Event {
 	events := []Event{}
 	for _, raw := range turns {
 		turn := obj(raw)
 		items, _ := turn["items"].([]any)
-		prompted := false
+		// The turn's first message is on an earlier page.
+		prompted := turn[codexCutStart] == true
 		for _, item := range items {
 			bounded := boundJSON(item)
 			// A user message after the turn's first was steered into it.
@@ -1001,6 +972,9 @@ func codexTurnEvents(s Session, turns []any) []Event {
 			}
 			b, _ := json.Marshal(map[string]any{"method": "item/completed", "history": true, "params": map[string]any{"turnId": turn["id"], "item": bounded}})
 			events = append(events, Event{Session: s.ID, Kind: "native", Data: b})
+		}
+		if turn[codexCutEnd] == true {
+			continue
 		}
 		summary := map[string]any{"id": turn["id"], "status": turn["status"], "error": turn["error"], "durationMs": turn["durationMs"]}
 		b, _ := json.Marshal(map[string]any{"method": "turn/completed", "history": true, "params": map[string]any{"turn": summary}})

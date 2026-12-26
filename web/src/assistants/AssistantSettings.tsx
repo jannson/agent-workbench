@@ -1,3 +1,4 @@
+import { AGENT_IDS, agentLabel, isAgent, type AgentId } from "../lib/agents";
 import { useEffect, useState } from "react";
 import { FileText, Loader2, X } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog";
@@ -5,6 +6,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Textarea } from "../components/ui/textarea";
 import { api } from "../lib/api";
+import { differs, mayDiscard } from "../lib/discard";
 import { NewSessionOptions } from "../AgentControls";
 import { OPTION_KEYS, type Options } from "../agentOptions";
 import {
@@ -20,7 +22,7 @@ import { IconPicker } from "./IconPicker";
 import { CatalogUpdatePanel } from "./CatalogUpdatePanel";
 import { DEFAULT_ICON } from "../components/AssistantIcon";
 
-type Agent = "claude" | "codex" | "agy";
+type Agent = AgentId;
 
 // A table as assistant.toml keeps it: only the keys that are set.
 const table = (o?: Options) => {
@@ -46,7 +48,7 @@ export function AssistantSettings({
   onOpenFile,
 }: {
   assistant: Assistant;
-  installed?: { claude?: boolean; codex?: boolean; agy?: boolean };
+  installed?: Partial<Record<Agent, boolean>>;
   onClose: () => void;
   onOpenFile?: (path: string) => void;
 }) {
@@ -58,7 +60,7 @@ export function AssistantSettings({
   const [examples, setExamples] = useState((a.examples ?? []).join("\n"));
   const [requires, setRequires] = useState((a.requires ?? []).join("\n"));
   const [agent, setAgent] = useState<Agent>(
-    a.agent === "codex" ? "codex" : a.agent === "agy" ? "agy" : "claude",
+    isAgent(a.agent) ? a.agent : "claude",
   );
   const [sessions, setSessions] = useState<Assistant["sessions"]>(
     a.sessions || "per-task",
@@ -68,12 +70,8 @@ export function AssistantSettings({
   const [icon, setIcon] = useState(a.icon || DEFAULT_ICON);
   // Its own session settings, per agent (docs/architecture.md#files-and-settings), and what an unset one
   // falls back to (Settings → Agents).
-  const [options, setOptions] = useState<Partial<Record<Agent, Options>>>(
-    () => ({
-      claude: table(a.options?.claude),
-      codex: table(a.options?.codex),
-      agy: table(a.options?.agy),
-    }),
+  const [options, setOptions] = useState<Partial<Record<Agent, Options>>>(() =>
+    Object.fromEntries(AGENT_IDS.map((v) => [v, table(a.options?.[v])])),
   );
   const [fallbacks, setFallbacks] = useState<Options>({});
   useEffect(() => {
@@ -96,7 +94,8 @@ export function AssistantSettings({
   useEffect(() => {
     void loadRoutines();
   }, [a.dir]);
-  const save = async () => {
+  // What saving would change.
+  const changes = () => {
     const patch: Record<string, unknown> = {};
     if (name.trim() !== a.name) patch.name = name.trim();
     if (description.trim() !== (a.description ?? ""))
@@ -115,10 +114,34 @@ export function AssistantSettings({
     if (icon !== (a.icon || DEFAULT_ICON))
       patch.icon = icon === "file" ? "icon.png" : icon;
     const changedOptions: Partial<Record<Agent, Options>> = {};
-    for (const v of ["claude", "codex", "agy"] as Agent[])
+    for (const v of AGENT_IDS)
       if (!sameTable(options[v], a.options?.[v]))
         changedOptions[v] = table(options[v]);
     if (Object.keys(changedOptions).length) patch.options = changedOptions;
+    return patch;
+  };
+  // What the form holds, to compare with what it opened with: the file's own
+  // spacing, or a reload meanwhile, is not the user's change.
+  const values = [
+    name,
+    description,
+    capabilities,
+    examples,
+    requires,
+    agent,
+    sessions,
+    enabled,
+    // An uploaded icon took effect already.
+    icon !== (a.icon || DEFAULT_ICON) && icon,
+    AGENT_IDS.map((v) => table(options[v])),
+  ];
+  const [opened] = useState(values);
+  const mayLeave = () => !busy && mayDiscard(differs(values, opened));
+  const leave = () => {
+    if (mayLeave()) onClose();
+  };
+  const save = async () => {
+    const patch = changes();
     if (!Object.keys(patch).length) return onClose();
     setBusy(true);
     setError("");
@@ -134,7 +157,7 @@ export function AssistantSettings({
   };
   const main = a.dir === "main";
   return (
-    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && leave()}>
       <DialogContent className="modal modal-content setup-dialog assistant-settings">
         <DialogTitle asChild>
           <h2>{a.name}: settings</h2>
@@ -143,7 +166,7 @@ export function AssistantSettings({
           className="modal-close"
           aria-label="Close"
           disabled={busy}
-          onClick={onClose}
+          onClick={leave}
         >
           <X size={18} />
         </button>
@@ -224,7 +247,7 @@ export function AssistantSettings({
               role="radiogroup"
               aria-label="Default agent"
             >
-              {(["claude", "codex", "agy"] as Agent[]).map((v) => (
+              {AGENT_IDS.map((v) => (
                 <button
                   type="button"
                   role="radio"
@@ -235,24 +258,14 @@ export function AssistantSettings({
                   title={installed?.[v] === false ? "Not installed" : undefined}
                   onClick={() => setAgent(v)}
                 >
-                  {v === "claude"
-                    ? "Claude"
-                    : v === "codex"
-                      ? "Codex"
-                      : "Antigravity"}
+                  {agentLabel(v)}
                 </button>
               ))}
             </div>
           </div>
           <div className="assistant-settings-block">
             <span className="routine-label">
-              Its{" "}
-              {agent === "claude"
-                ? "Claude"
-                : agent === "codex"
-                  ? "Codex"
-                  : "Antigravity"}{" "}
-              sessions start with
+              Its {agentLabel(agent)} sessions start with
             </span>
             <NewSessionOptions
               agent={agent}
@@ -268,6 +281,8 @@ export function AssistantSettings({
               its own agent and settings for the session it starts; sessions
               routines start and background runs use the default agent, and
               background runs take only the model and effort.
+              {agent === "dsh" &&
+                " DeepSeek Harness does no background runs: it cannot keep its commands off the network."}
             </span>
           </div>
           <div className="routine-row">
@@ -314,6 +329,7 @@ export function AssistantSettings({
                       routine={r}
                       onChanged={() => void loadRoutines()}
                       onOpenRuns={() => {
+                        if (!mayLeave()) return;
                         onClose();
                         openRoutine(r.id);
                       }}
@@ -334,6 +350,7 @@ export function AssistantSettings({
                     variant="ghost"
                     size="sm"
                     onClick={() => {
+                      if (!mayLeave()) return;
                       onClose();
                       onOpenFile(a.path + "/" + f);
                     }}

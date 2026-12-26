@@ -1,6 +1,8 @@
+import { agentLabel } from "../lib/agents";
 import { useEffect, useState } from "react";
 import { formatDuration } from "../transcript/Timeline";
 import { toolTitle } from "../transcript/summarize";
+import { PixelChase } from "../components/pixel";
 import type { State } from "../transcript/reducer";
 
 // What the agent is doing right now, derived from the newest live block.
@@ -32,15 +34,36 @@ const PHASE: Record<string, string> = {
   requesting: "Waiting for the model",
   compacting: "Compacting conversation",
 };
+// How far Codex's MCP servers are, and which it still waits for.
+export function startingMcp(mcp: {
+  done: number;
+  total: number;
+  waiting?: string[];
+}): string {
+  const names = mcp.waiting ?? [];
+  const more = names.length - 3;
+  return (
+    `Starting MCP servers (${mcp.done}/${mcp.total})` +
+    (names.length
+      ? ` · ${names.slice(0, 3).join(", ")}${more > 0 ? ` +${more}` : ""}`
+      : "")
+  );
+}
+// What an agent does while it starts, before any turn.
+export const startingVerb = (agent?: string) =>
+  agent === "agy"
+    ? "Starting Antigravity · signing in, reading its models"
+    : `Starting ${agentLabel(agent ?? "claude")}`;
+
 // A specific verb (a running tool, streaming text) wins over the phase;
 // waiting for MCP servers is shown whatever the local guess.
 export const statusVerb = (
   verb: string,
   phase: string,
-  mcp?: { done: number; total: number },
+  mcp?: { done: number; total: number; waiting?: string[] },
 ) =>
   phase === "mcp" && mcp?.total
-    ? `Starting MCP servers (${mcp.done}/${mcp.total})`
+    ? startingMcp(mcp)
     : verb === "Working" && PHASE[phase]
       ? PHASE[phase]
       : verb;
@@ -100,7 +123,7 @@ export function StatusLine({
     phase: "",
     detail: "",
     retrySince: "",
-    mcp: { done: 0, total: 0 },
+    mcp: { done: 0, total: 0, waiting: [] as string[] },
   });
   useEffect(() => {
     if (!busy) return;
@@ -120,6 +143,9 @@ export function StatusLine({
           mcp: {
             done: Number(v.data?.mcpDone) || 0,
             total: Number(v.data?.mcpTotal) || 0,
+            waiting: Array.isArray(v.data?.mcpWaiting)
+              ? v.data.mcpWaiting.map(String)
+              : [],
           },
         });
     };
@@ -153,7 +179,13 @@ export function StatusLine({
   return (
     <div className={"status-line " + status}>
       <span className="status-glyph" aria-hidden>
-        {status === "waiting" ? "◆" : "✻"}
+        {status === "waiting" ? (
+          "◆"
+        ) : status === "starting" ? (
+          <PixelChase size={8} />
+        ) : (
+          "✻"
+        )}
       </span>
       <span className="status-verb" role="status">
         {shown}…

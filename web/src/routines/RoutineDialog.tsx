@@ -1,45 +1,18 @@
+import { AGENT_IDS, agentLabel } from "../lib/agents";
 import { useState } from "react";
 import { Loader2, X } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog";
 import { Button } from "../components/ui/button";
+import { Choice } from "../components/Choice";
 import { Input } from "../components/ui/input";
 import { Textarea } from "../components/ui/textarea";
 import { AgentIcon } from "../components/AgentIcon";
 import { ProjectPicker } from "../newsession/ProjectPicker";
 import type { RecentProject } from "../newsession/recent";
 import { api } from "../lib/api";
+import { differs, mayDiscard } from "../lib/discard";
 import { DAYS, routineOf, type Draft, type Routine } from "./when";
 import { setUpAssistants, type Assistant } from "../lib/assistants";
-
-// One small segmented choice, styled like the new-session agent switch.
-function Choice<T extends string>({
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  value: T;
-  options: [T, string][];
-  onChange: (v: T) => void;
-}) {
-  return (
-    <div className="agent-switch" role="radiogroup" aria-label={label}>
-      {options.map(([v, text]) => (
-        <button
-          type="button"
-          role="radio"
-          aria-checked={value === v}
-          key={v}
-          className={value === v ? "on" : ""}
-          onClick={() => onChange(v)}
-        >
-          {text}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 // Make or change a routine: what it does, where it goes, and when.
 export function RoutineDialog({
@@ -58,11 +31,16 @@ export function RoutineDialog({
   onSaved?: (r: Routine) => void;
 }) {
   const [d, setD] = useState<Draft>(initial);
+  const [opened] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const set = (patch: Partial<Draft>) => {
     setD((x) => ({ ...x, ...patch }));
     setError("");
+  };
+  const mayLeave = () => !busy && mayDiscard(differs(d, opened));
+  const leave = () => {
+    if (mayLeave()) onClose();
   };
   const sends = d.what === "message" || d.handOff;
   const save = async () => {
@@ -82,7 +60,7 @@ export function RoutineDialog({
     }
   };
   return (
-    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && leave()}>
       <DialogContent className="modal modal-content routine-dialog">
         <DialogTitle asChild>
           <h2>{d.id ? "Edit routine" : "New routine"}</h2>
@@ -91,7 +69,7 @@ export function RoutineDialog({
           className="modal-close"
           aria-label="Close"
           disabled={busy}
-          onClick={onClose}
+          onClick={leave}
         >
           <X size={18} />
         </button>
@@ -205,6 +183,7 @@ export function RoutineDialog({
                     variant="outline"
                     size="sm"
                     onClick={() => {
+                      if (!mayLeave()) return;
                       onClose();
                       setUpAssistants();
                     }}
@@ -246,11 +225,7 @@ export function RoutineDialog({
                     <Choice
                       label="Agent"
                       value={d.agent}
-                      options={[
-                        ["claude", "Claude"],
-                        ["codex", "Codex"],
-                        ["agy", "Antigravity"],
-                      ]}
+                      options={AGENT_IDS.map((a) => [a, agentLabel(a)])}
                       onChange={(agent) => set({ agent })}
                     />
                     <AgentIcon agent={d.agent} size={16} decorative />
@@ -380,7 +355,12 @@ export function RoutineDialog({
             </p>
           )}
           <div className="confirm-actions">
-            <Button type="button" variant="ghost" onClick={onClose}>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={busy}
+              onClick={onClose}
+            >
               Cancel
             </Button>
             <Button type="submit" disabled={busy}>

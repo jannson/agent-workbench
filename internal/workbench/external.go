@@ -194,6 +194,9 @@ func (m *Manager) externalStatus(id, agent, path string) (bool, string) {
 // nothing yet.
 func (m *Manager) externalRunning(s Session) (bool, string) {
 	running, since := false, ""
+	if s.Agent == "dsh" {
+		return m.catalog.dshRunning(s.ID)
+	}
 	if file, ok := m.catalog.record(s.ID); ok && !file.Zstd {
 		running, since = m.externalStatus(s.ID, s.Agent, file.Path)
 	}
@@ -264,6 +267,10 @@ type externalTail struct {
 	fetched time.Time
 	claude  *claudeIndex
 	codex   *codexClient
+	// Codex items last seen unfinished, and whether one left the tail so:
+	// its end is only in a page read again.
+	open   map[string]bool
+	missed bool
 }
 
 func (m *Manager) followExternal(id string) *externalTail {
@@ -294,6 +301,10 @@ func (t *externalTail) poll() *externalUpdate {
 		return nil
 	}
 	path := file.Path
+	if s.Agent == "agy" {
+		// The file tail reads: it is written after the short one.
+		path = agyFullTranscript(path)
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil
@@ -329,6 +340,9 @@ func (t *externalTail) poll() *externalUpdate {
 	t.fetched = time.Now()
 	if events, err := t.tail(s, path, u.Running); err == nil {
 		u.Events, u.Reset = t.fresh(events)
+		if s.Agent == "codex" && t.unfinished(events, u.Running) {
+			u.Events, u.Reset = nil, true
+		}
 	}
 	if !external {
 		t.close()
@@ -340,10 +354,13 @@ func (t *externalTail) poll() *externalUpdate {
 	return u
 }
 
-// tail reads the newest records: the last two Codex turns through a
-// read-only app-server, or the newest Claude branch records from an index
-// that only reads appended bytes.
+// tail reads the newest records, no more than the page loaded, or older ones
+// would show after it: Codex's through a read-only app-server, or the newest
+// Claude branch records from an index that only reads appended bytes.
 func (t *externalTail) tail(s Session, path string, running bool) ([]Event, error) {
+	if s.Agent == "dsh" {
+		return t.m.catalog.dshTail(s, 80)
+	}
 	if s.Agent == "agy" {
 		events, err := readAgyTranscriptHistory(path, s)
 		if err != nil {
@@ -362,14 +379,10 @@ func (t *externalTail) tail(s Session, path string, running bool) ([]Event, erro
 			}
 			t.codex = c
 		}
-		page, err := t.codex.request("tail", "thread/turns/list", map[string]any{"threadId": s.NativeID, "limit": 2, "sortDirection": "desc", "itemsView": "full"})
+		turns, _, err := codexTurnsPage(t.codex.request, s, "", historyPageSize)
 		if err != nil {
 			t.close()
 			return nil, err
-		}
-		turns, _ := page["data"].([]any)
-		for i, j := 0, len(turns)-1; i < j; i, j = i+1, j-1 {
-			turns[i], turns[j] = turns[j], turns[i]
 		}
 		events := codexTurnEvents(s, turns)
 		if running {
@@ -430,12 +443,45 @@ func (t *externalTail) fresh(events []Event) ([]Event, bool) {
 	return out, false
 }
 
+// unfinished follows the Codex items still in progress. It reports, once the
+// turn is over, that one left the tail unfinished: the page would show it
+// interrupted, so it has to load again.
+func (t *externalTail) unfinished(events []Event, running bool) bool {
+	open, held := map[string]bool{}, map[string]bool{}
+	for _, e := range events {
+		var v struct {
+			Params struct {
+				Item struct {
+					Status string `json:"status"`
+				} `json:"item"`
+			} `json:"params"`
+		}
+		key := eventKey(e)
+		held[key] = true
+		if json.Unmarshal(e.Data, &v) == nil && v.Params.Item.Status == "inProgress" {
+			open[key] = true
+		}
+	}
+	for key := range t.open {
+		if !held[key] {
+			t.missed = true
+		}
+	}
+	t.open = open
+	if running || !t.missed {
+		return false
+	}
+	t.missed = false
+	return true
+}
+
 // eventKey identifies a native record: a Claude uuid, a Codex item id or a
 // Codex turn summary.
 func eventKey(e Event) string {
 	var v struct {
-		UUID   string `json:"uuid"`
-		Params struct {
+		UUID     string `json:"uuid"`
+		NoticeID string `json:"id"`
+		Params   struct {
 			Item struct {
 				ID string `json:"id"`
 			} `json:"item"`
@@ -446,6 +492,8 @@ func eventKey(e Event) string {
 				SessionUpdate string `json:"sessionUpdate"`
 				ToolCallID    string `json:"toolCallId"`
 				HistoryIndex  *int   `json:"historyIndex"`
+				ItemID        string `json:"itemId"`
+				ChildSession  string `json:"childSession"`
 			} `json:"update"`
 		} `json:"params"`
 	}
@@ -453,6 +501,12 @@ func eventKey(e Event) string {
 		return ""
 	}
 	switch {
+	case v.NoticeID != "":
+		return "notice:" + v.NoticeID
+	case v.Params.Update.ItemID != "":
+		return v.Params.Update.ItemID
+	case v.Params.Update.ChildSession != "":
+		return "child:" + v.Params.Update.ChildSession
 	case v.UUID != "":
 		return v.UUID
 	case v.Params.Item.ID != "":

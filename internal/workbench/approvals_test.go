@@ -131,7 +131,7 @@ func TestToolRulesMatchWhereAndWhat(t *testing.T) {
 	}
 	// Nor what decides what goes through.
 	edits := []ApprovalRule{{ID: "edits", Kind: "tool", Tool: "Edit", Cwd: repo}, {ID: "sed", Kind: "tool", Tool: "Bash", Command: "sed *"}}
-	for _, p := range []string{"shared/approvals.toml", "mail/assistant.toml", "mail/settings.toml", ".git/hooks/pre-push", ".claude/settings.json", "~/.gitconfig", "~/.config/git/config"} {
+	for _, p := range []string{"shared/approvals.toml", "mail/assistant.toml", "mail/settings.toml", ".git/hooks/pre-push", ".claude/settings.json", "~/.dsh/profiles/web.yml", "~/.gitconfig", "~/.config/git/config"} {
 		if _, ok := toolRule(edits, "claude", repo, approvalRequest{kind: "tool", tool: "Edit", path: p}, nil); ok {
 			t.Errorf("an edit of %s was allowed", p)
 		}
@@ -356,7 +356,7 @@ func TestAForwardedQuestionIsAnsweredByTheAskingSession(t *testing.T) {
 	// A failed turn's text is not an answer: the question waits.
 	m.forwarded.add("m-failed", forwarded{r: r, key: "q", request: request, agent: "claude", questions: qs, rule: "pair"})
 	m.store.saveMessage(AgentMessage{ID: "m-failed", Kind: "ask", From: "someone", To: "x", Text: "?", Status: "queued", Created: msg.Created})
-	m.sendAnswer("m-failed", "someone", "(Workbench: no answer)", "failed", false)
+	m.sendAnswer("m-failed", "someone", "(Magi Dock: no answer)", "failed", false)
 	m.mu.Lock()
 	_, waiting := r.pending["q"]
 	m.mu.Unlock()

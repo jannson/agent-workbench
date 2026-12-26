@@ -22,6 +22,11 @@ type Options struct {
 	Speed       string `json:"speed,omitempty"`
 	Mode        string `json:"mode,omitempty"`
 	Permissions string `json:"permissions,omitempty"`
+	// dsh's agent team: "on" or "off"; empty leaves the session as it is.
+	Team string `json:"team,omitempty"`
+	// Claude's auto-compact window in tokens; empty is Claude's own choice.
+	// Read as the engine starts, so a change waits for the next start.
+	Compact string `json:"compact,omitempty"`
 }
 type Telemetry struct {
 	Options   Options        `json:"options"`
@@ -41,16 +46,20 @@ type Telemetry struct {
 	// tried at once by steering.
 	RetrySince string `json:"retrySince,omitempty"`
 	// While a message waits for MCP servers (phase "mcp"): how many are up.
-	McpDone   int     `json:"mcpDone,omitempty"`
-	McpTotal  int     `json:"mcpTotal,omitempty"`
-	Average   float64 `json:"average,omitempty"`
-	Estimated bool    `json:"estimated"`
-	Updated   string  `json:"updated"`
-	Scope     string  `json:"scope"`
+	McpDone  int `json:"mcpDone,omitempty"`
+	McpTotal int `json:"mcpTotal,omitempty"`
+	// Which are not up yet.
+	McpWaiting []string `json:"mcpWaiting,omitempty"`
+	Average    float64  `json:"average,omitempty"`
+	Estimated  bool     `json:"estimated"`
+	Updated    string   `json:"updated"`
+	Scope      string   `json:"scope"`
 	// The usage is being read from a compressed record; it follows.
 	Reading bool `json:"reading,omitempty"`
 	// The session's /goal, if any (goal.go).
 	Goal *Goal `json:"goal,omitempty"`
+	// The task board of a dsh agent team, while it is on.
+	Team []TeamTask `json:"team,omitempty"`
 	// What runs outside the turns, and recently ended (background.go).
 	Background []BackgroundTask `json:"background,omitempty"`
 	// What the user would likely type next (suggest.go).
@@ -66,6 +75,8 @@ type metadata struct {
 	// Commands the CLI runs itself (Claude), and skills for "$" (both).
 	Commands []any `json:"commands,omitempty"`
 	Skills   []any `json:"skills,omitempty"`
+	// The auto-compact window can be chosen (Claude).
+	Compact bool `json:"compact,omitempty"`
 	// Claude commands that only work in its terminal UI.
 	TerminalCommands []string `json:"terminalCommands,omitempty"`
 	Updated          string   `json:"updated"`
@@ -92,41 +103,65 @@ func (m *Manager) options(id string) Options {
 	return o
 }
 func (m *Manager) SetOptions(id string, o Options) error {
-	return m.setOptions(id, o, true)
+	_, err := m.changeOptions(id, func(now *Options) { *now = o }, true)
+	return err
 }
 
-// setOptions keeps the session's settings. A running Codex engine gets them
-// at once (see codexSyncSettings); with pursue, an active goal held back by
-// Plan mode starts when the mode leaves Plan, which Codex does not do by
-// itself. "/default <task>" sends a task instead, after which Codex goes on
-// with the goal anyway.
-func (m *Manager) setOptions(id string, o Options, pursue bool) error {
+// changeOptions changes the session's settings and returns those now kept,
+// one change at a time: reading dsh's defaults takes a while, and a later
+// choice must start from the earlier one's result. A running Codex engine
+// gets them at once (see codexSyncSettings); with pursue, an active goal
+// held back by Plan mode starts when the mode leaves Plan, which Codex does
+// not do by itself. "/default <task>" sends a task instead, after which
+// Codex goes on with the goal anyway.
+func (m *Manager) changeOptions(id string, change func(*Options), pursue bool) (Options, error) {
 	if err := m.Attach(id); err != nil {
-		return err
+		return Options{}, err
 	}
 	m.mu.Lock()
 	r := m.find(id)
+	m.mu.Unlock()
+	r.optionsMu.Lock()
+	defer r.optionsMu.Unlock()
+	m.mu.Lock()
+	was := m.options(r.session.ID)
+	m.mu.Unlock()
+	o := was
+	change(&o)
+	kept := o.Mode == was.Mode
+	o, err := m.dshCleared(id, was, o)
+	if err != nil {
+		return was, err
+	}
+	m.mu.Lock()
+	if now := m.options(r.session.ID); kept && now.Mode != was.Mode {
+		// dsh left plan mode meanwhile.
+		o.Mode = now.Mode
+	}
 	if r.session.ReadOnly || m.catalog.Busy(r.session) && r.proc == nil {
 		m.mu.Unlock()
-		return errors.New("session is active in another client; read-only")
+		return was, errors.New("session is active in another client; read-only")
 	}
 	if err := m.store.setting("options:"+r.session.ID, o); err != nil {
 		m.mu.Unlock()
-		return err
+		return was, err
 	}
 	if r.session.Agent == "agy" && o.Permissions == agyFullAccess {
 		m.agyAllowWaiting(r)
 	}
 	liveCodex := r.session.Agent == "codex" && r.proc != nil && r.ready
 	liveAgy := r.session.Agent == "agy" && r.proc != nil && r.ready
+	liveDsh := r.session.Agent == "dsh" && r.proc != nil && r.ready
 	key, thread := r.session.ID, r.session.NativeID
 	m.mu.Unlock()
 	if liveCodex {
 		go m.codexApplyOptions(key, thread, pursue)
 	} else if liveAgy {
 		go m.agySyncOptions(key, thread)
+	} else if liveDsh {
+		go m.dshSyncOptions(key)
 	}
-	return nil
+	return o, nil
 }
 
 // codexApplyOptions gives a running Codex engine the chosen settings and,
@@ -299,6 +334,24 @@ func (m *Manager) probeMetadata(agent, cwd string, usageOnly bool) metadata {
 		result.Error = e.Error()
 		return result
 	}
+	if agent == "dsh" {
+		if usageOnly {
+			usage, err := m.dshBalance(cwd)
+			if err != nil {
+				result.UsageError = err.Error()
+			}
+			result.Usage = usage
+			return result
+		}
+		offered, err := m.probeDsh(cwd)
+		if err != nil {
+			result.Error = err.Error()
+			return result
+		}
+		result.Models, result.Permissions, result.Modes = offered.Models, offered.Permissions, offered.Modes
+		result.Defaults, result.Commands, result.Skills = offered.Defaults, offered.Commands, offered.Skills
+		return result
+	}
 	if agent == "agy" {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -346,6 +399,9 @@ func (m *Manager) probeMetadata(agent, cwd string, usageOnly bool) metadata {
 		return result
 	}
 	defer close()
+	if agent == "claude" && !usageOnly {
+		result.Compact = len(claudeTakes(run.Binary, claudeCompactFlag)) > 0
+	}
 	if agent == "codex" {
 		_, e = call("initialize", map[string]any{"clientInfo": map[string]any{"name": "workbench_metadata", "version": "0.1.0"}, "capabilities": map[string]any{"experimentalApi": true}})
 		if e == nil {
@@ -450,6 +506,12 @@ func (m *Manager) rpcContext(ctx context.Context, id, method string, params map[
 		v = map[string]any{"type": "control_request", "request_id": key, "request": params}
 	case "agy":
 		v = map[string]any{"jsonrpc": "2.0", "id": key, "method": method, "params": params}
+	case "dsh":
+		v = map[string]any{"jsonrpc": "2.0", "id": key, "method": method, "params": params}
+	}
+	limit := rpcTimeout(method)
+	if limit == rpcLimit && m.rpcLimit > 0 {
+		limit = m.rpcLimit
 	}
 	err := r.proc.Input(v)
 	m.mu.Unlock()
@@ -465,7 +527,7 @@ func (m *Manager) rpcContext(ctx context.Context, id, method string, params map[
 		return obj(v["result"]), nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-time.After(rpcTimeout(method)):
+	case <-time.After(limit):
 		return nil, errors.New("CLI control timed out")
 	}
 }
@@ -481,6 +543,9 @@ func (m *Manager) applyOptions(id string) error {
 	}
 	if agent == "agy" {
 		return m.agyApplyOptions(id, "")
+	}
+	if agent == "dsh" {
+		return m.dshApplyOptions(id)
 	}
 	if agent == "claude" {
 		if o.Model == "" && previous.Model != "" {
@@ -537,9 +602,17 @@ func (m *Manager) applyOptions(id string) error {
 	}
 	m.mu.Lock()
 	r.applied = o
+	compact := r.effective.Compact
 	r.effective = claudeApplied(r.effective, previous, o)
+	r.effective.Compact = compact
 	m.mu.Unlock()
 	return nil
+}
+
+// optionsPending is whether a choice waits for the next turn.
+func optionsPending(chosen, applied Options) bool {
+	applied.Compact = chosen.Compact
+	return chosen != applied
 }
 func (m *Manager) Telemetry(id string) Telemetry {
 	t := m.telemetry(id)
@@ -552,11 +625,20 @@ func (m *Manager) Telemetry(id string) Telemetry {
 	}
 	t.Goal = nil
 	m.store.readSetting("goal:"+id, &t.Goal)
+	t.Team = nil
+	if t.Effective.Team == "" {
+		// Asleep: a record read for its usage does not say.
+		t.Effective.Team = t.Options.Team
+	}
+	if t.Effective.Team == "on" {
+		m.store.readSetting("team:"+id, &t.Team)
+	}
 	m.mu.Lock()
 	if r := m.find(id); r != nil && r.proc != nil {
 		t.Background = tasksOf(r)
 		t.Suggestion = suggestionOf(r)
 	}
+	t.Background = append(t.Background, m.dshScheduleRows(id)...)
 	m.mu.Unlock()
 	// Asks to other agents it waits for (docs/architecture.md#agent-messages), with Open on the
 	// session that has it.
@@ -595,13 +677,13 @@ func (m *Manager) telemetry(id string) Telemetry {
 	defer m.mu.Unlock()
 	if r := m.find(id); r != nil {
 		if r.proc == nil && t.Updated > r.last.UTC().Format(time.RFC3339) {
-			t.Pending = o != r.applied
+			t.Pending = optionsPending(o, r.applied)
 			return t
 		}
 		if r.effective != (Options{}) {
 			t.Effective = r.effective
 		}
-		t.Pending = o != r.applied
+		t.Pending = optionsPending(o, r.applied)
 		if r.total != nil {
 			t.Total = r.total
 		}
@@ -622,6 +704,7 @@ func (m *Manager) telemetry(id string) Telemetry {
 		} else if r.phase == "mcp" {
 			t.Phase = r.phase
 			t.McpDone, t.McpTotal = mcpProgress(r)
+			t.McpWaiting = mcpWaiting(r)
 		}
 		now := time.Now()
 		for _, sample := range r.samples {
@@ -976,6 +1059,12 @@ func (m *Manager) nativeUsage(id string) Telemetry {
 	if !ok {
 		return t
 	}
+	if s.Agent == "dsh" {
+		if usage, err := m.catalog.dshUsage(s); err == nil {
+			return usage
+		}
+		return t
+	}
 	file, ok := m.catalog.record(id)
 	if !ok {
 		return t
@@ -1220,14 +1309,22 @@ func (m *Manager) claudeModeReported(r *runtime, mode string) {
 	m.emit(r.session.ID, "notice", map[string]any{"text": "Claude Code left auto mode; approvals will ask you."})
 }
 
+// rpcLimit bounds the wait for a control reply that should come at once.
+const rpcLimit = 20 * time.Second
+
 func rpcTimeout(method string) time.Duration {
 	if method == "side_question" {
 		return 12 * time.Minute
+	}
+	// Answered when the side answer ends, which no clock decides (side.go):
+	// dsh's and agy's.
+	if method == "side/prompt" || method == "session/prompt" {
+		return 24 * time.Hour
 	}
 	// Only an early start for settings the next turn carries anyway; a CLI
 	// that does not answer must not hold up /goal.
 	if method == "thread/settings/update" {
 		return 5 * time.Second
 	}
-	return 20 * time.Second
+	return rpcLimit
 }

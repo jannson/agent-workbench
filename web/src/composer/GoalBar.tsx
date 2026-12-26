@@ -6,22 +6,24 @@ import {
   goalLabel,
   goalMeta,
   goalTone,
+  goalTurns,
   type Goal,
 } from "./goal";
+import { storageKey } from "../lib/base";
 
 // Goals the user closed after they ended, per browser.
 const dismissKey = (session: string) => "workbench:goal-dismissed:" + session;
 const goalKey = (g: Goal) => g.updated + "\n" + g.objective;
 function dismissedFor(session: string): string | null {
   try {
-    return localStorage.getItem(dismissKey(session));
+    return localStorage.getItem(storageKey(dismissKey(session)));
   } catch {
     return null;
   }
 }
 
 // The session's goal above the composer, as the CLIs show it in their
-// status rows, with its controls: pause and resume (Codex), edit (Codex),
+// status rows, with its controls: pause, resume and edit (Codex, DSH),
 // clear.
 export function GoalBar({
   sessionId,
@@ -58,13 +60,13 @@ export function GoalBar({
   if (!goal) return null;
   const done = goalDone(goal.status);
   if (done && dismissed === goalKey(goal)) return null;
-  const codex = agent === "codex";
+  const turns = goalTurns(agent);
   const meta = goalMeta(goal);
   const run = (args: string) => void onCommand("goal", args).catch(() => {});
   // Stop: the goal ends and so does the turn pursuing it.
   const stop = () => {
-    if (codex) {
-      // Cleared first, so Codex does not start the next turn for it.
+    if (turns) {
+      // Cleared first, so the agent does not start the next turn for it.
       void onCommand("goal", "clear")
         .then(() => running && onInterrupt())
         .catch(() => {});
@@ -77,14 +79,14 @@ export function GoalBar({
   };
   const dismiss = () => {
     try {
-      localStorage.setItem(dismissKey(sessionId), goalKey(goal));
+      localStorage.setItem(storageKey(dismissKey(sessionId)), goalKey(goal));
     } catch {
       // Hidden for this page view only.
     }
     setDismissed(goalKey(goal));
   };
   const resumable =
-    codex && !done && goal.status !== "active" && goal.status !== "complete";
+    turns && !done && goal.status !== "active" && goal.status !== "complete";
   return (
     <div
       className={"goal-bar " + goalTone(goal.status)}
@@ -116,7 +118,7 @@ export function GoalBar({
         </button>
         {!readOnly && (
           <div className="goal-actions">
-            {codex && goal.status === "active" && (
+            {turns && goal.status === "active" && (
               <button
                 type="button"
                 className="goal-action"
@@ -134,7 +136,7 @@ export function GoalBar({
                 Resume
               </button>
             )}
-            {codex && !done && (
+            {turns && !done && (
               <button
                 type="button"
                 className="goal-action"

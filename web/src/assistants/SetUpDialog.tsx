@@ -1,9 +1,11 @@
+import { AGENT_IDS, agentLabel, type AgentId } from "../lib/agents";
 import { useState } from "react";
 import { Loader2, X } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { api } from "../lib/api";
+import { differs, mayDiscard } from "../lib/discard";
 import {
   assistantsChanged,
   LANGUAGES,
@@ -12,7 +14,7 @@ import {
   type Language,
 } from "../lib/assistants";
 
-type Agent = "claude" | "codex" | "agy";
+type Agent = AgentId;
 
 // Assistants used before they are set up (docs/architecture.md#assistants): what setting up makes,
 // the personal assistant's name and agent, and the folder for those who
@@ -33,6 +35,11 @@ export function SetUpDialog({
   const [language, setLanguage] = useState<Language>(browserLanguage);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const values = [name, agent, root, language];
+  const [opened] = useState(values);
+  const leave = () => {
+    if (!busy && mayDiscard(differs(values, opened))) onClose();
+  };
   const shown = name.trim() || MAIN_NAME;
   const submit = async () => {
     setBusy(true);
@@ -53,7 +60,7 @@ export function SetUpDialog({
     }
   };
   return (
-    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && leave()}>
       <DialogContent className="modal modal-content setup-dialog">
         <DialogTitle asChild>
           <h2>Meet {shown}, your personal assistant</h2>
@@ -62,7 +69,7 @@ export function SetUpDialog({
           className="modal-close"
           aria-label="Close"
           disabled={busy}
-          onClick={onClose}
+          onClick={leave}
         >
           <X size={18} />
         </button>
@@ -92,8 +99,9 @@ export function SetUpDialog({
           </ul>
           {!defaultAgent && (
             <p className="error-text" role="alert">
-              No supported agent CLI (Claude Code, Codex or Antigravity) is
-              installed. Install one, or point to it in Settings → Agents.
+              No supported agent CLI (Claude Code, Codex, Antigravity or
+              DeepSeek Harness) is installed. Install one, or point to it in
+              Settings → Agents.
             </p>
           )}
           <label className="routine-field">
@@ -111,7 +119,7 @@ export function SetUpDialog({
               role="radiogroup"
               aria-label="Default agent"
             >
-              {(["claude", "codex", "agy"] as Agent[]).map((a) => (
+              {AGENT_IDS.map((a) => (
                 <button
                   type="button"
                   role="radio"
@@ -120,11 +128,7 @@ export function SetUpDialog({
                   className={agent === a ? "on" : ""}
                   onClick={() => setAgent(a)}
                 >
-                  {a === "claude"
-                    ? "Claude"
-                    : a === "codex"
-                      ? "Codex"
-                      : "Antigravity"}
+                  {agentLabel(a)}
                 </button>
               ))}
             </div>

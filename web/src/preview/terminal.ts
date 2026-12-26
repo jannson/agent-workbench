@@ -1,7 +1,7 @@
+import { BASE, apiUrl } from "../lib/base";
 // Terminal tabs (internal/workbench/terminal.go): a shell on the workbench
 // that lives until it is closed. The page only shows it: its view exists
 // while its tab is shown, and attaching again replays what it showed.
-import { apiPath, basePath } from "../lib/basePath";
 
 // Whether a key went to a terminal: the page's own shortcuts (Esc stops the
 // agent, hides the side chat) leave those to the shell.
@@ -11,9 +11,9 @@ export const inTerminal = (target: EventTarget | null) =>
 export const socketUrl = (
   id: string,
   loc: Pick<Location, "protocol" | "host">,
-  base = basePath,
+  base = BASE,
 ) =>
-  `${loc.protocol === "https:" ? "wss:" : "ws:"}//${loc.host}${apiPath(`terminals/${encodeURIComponent(id)}/socket`, base)}`;
+  `${loc.protocol === "https:" ? "wss:" : "ws:"}//${loc.host}${apiUrl(`terminals/${encodeURIComponent(id)}/socket`, base)}`;
 
 // What the workbench says on a socket besides output (text frames).
 export type TerminalControl = { exit?: number; missing?: boolean };

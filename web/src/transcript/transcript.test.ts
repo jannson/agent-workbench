@@ -11,7 +11,7 @@ import {
   withSending,
   type State,
 } from "./reducer";
-import { loadInitial } from "./useTranscript";
+import { emptyShown, loadInitial, reducer } from "./useTranscript";
 import { askStates } from "./questions";
 import { shapeUserText } from "./claude";
 import {
@@ -202,6 +202,48 @@ describe("claude adapter", () => {
     ]);
   });
 
+  it("is done with the kept page once a later read succeeds", () => {
+    // The record could not be read; then a turn ran and its record was.
+    let s = reducer(emptyShown(), {
+      type: "kept",
+      page: fromHistory(history.slice(0, 2), "claude", true),
+    });
+    s = reducer(s, { type: "live", events: live, agent: "claude" });
+    const early = fromHistory(history.slice(0, 3), "claude", false);
+    expect(reducer(s, { type: "reconcile", page: early }).since).toBeTruthy();
+    s = reducer(s, {
+      type: "reconcile",
+      page: fromHistory(history, "claude", false),
+    });
+    expect(s.since).toBeNull();
+    expect(shape(s.state)).toEqual(
+      shape(fromHistory(history, "claude", false)),
+    );
+  });
+
+  it("leaves an image of the kept page for the record's page", () => {
+    const s = fromHistory(
+      [
+        {
+          seq: 0,
+          session: "s",
+          kind: "native",
+          time: "",
+          data: {
+            type: "user",
+            uuid: "u",
+            message: {
+              content: [{ type: "image", omitted: true, later: true }],
+            },
+          },
+        },
+      ],
+      "claude",
+      true,
+    );
+    expect(blocks(s)[0].media).toEqual([{ kind: "omitted", later: true }]);
+  });
+
   it("waits for the CLI to write the latest record before reconciling", () => {
     const liveState = applyEvents(emptyState(), live, {
       agent: "claude",
@@ -213,6 +255,121 @@ describe("claude adapter", () => {
     const initial = loadInitial(liveState, stale);
     expect(initial.keys).toContain("a3:0");
     expect(initial.keys.filter((k) => k === "toolu_1")).toHaveLength(1);
+  });
+
+  it("keeps the start of a turn longer than the page after it ends", () => {
+    const said = (n: number) => ({
+      method: "item/completed",
+      params: {
+        turnId: "t",
+        item: { id: "m" + n, type: "agentMessage", text: "step " + n },
+      },
+    });
+    const records = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, i) => ({
+        seq: 0,
+        session: "s",
+        kind: "native",
+        time: "",
+        data: said(from + i),
+      }));
+    const ran = (s: State, to: number) =>
+      applyEvents(
+        s,
+        [
+          ev("user", { text: "go" }),
+          ...records(10, to).map((r) => ev("native", r.data)),
+        ],
+        { agent: "codex", history: false },
+      );
+    const ids = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, i) => "m" + (from + i));
+    const before = fromHistory(records(0, 10), "codex", false);
+    for (const start of [before, emptyState()]) {
+      const s = reconcile(
+        ran(start, 40),
+        fromHistory(records(20, 40), "codex", false),
+      )!;
+      expect(s.keys.filter((k) => /^m\d/.test(k))).toEqual(
+        ids(start === before ? 0 : 10, 40),
+      );
+      expect([...s.blocks.keys()].sort()).toEqual([...s.keys].sort());
+    }
+    // A subagent's row from before, written again on the page, does not make
+    // the page reach back to it.
+    const agent = {
+      method: "item/completed",
+      params: {
+        turnId: "t",
+        item: {
+          id: "x",
+          type: "subAgentActivity",
+          kind: "interacted",
+          agentThreadId: "kid",
+          agentPath: "/root/kid",
+        },
+      },
+    };
+    const row = { ...records(0, 1)[0], data: agent };
+    const known = fromHistory([...records(0, 10), row], "codex", false);
+    expect(known.keys).toContain("agent:kid");
+    const again = reconcile(
+      ran(known, 40),
+      fromHistory([row, ...records(20, 40)], "codex", false),
+    )!;
+    expect(again.keys.filter((k) => /^m\d/.test(k))).toEqual(ids(0, 40));
+    // The steps of a subagent the page does not name stay, and are not
+    // waited for.
+    const line = ev("native", {
+      method: "item/completed",
+      workbenchChild: "kid",
+      params: {
+        threadId: "kid",
+        item: { id: "c1", type: "commandExecution", command: "ls" },
+      },
+    });
+    const worked = applyEvents(ran(known, 40), [line], {
+      agent: "codex",
+      history: false,
+    });
+    const step = worked.keys.find((k) => worked.blocks.get(k)!.parent)!;
+    expect(step).toBeTruthy();
+    const ended = reconcile(
+      worked,
+      fromHistory(records(20, 40), "codex", false),
+    )!;
+    expect(ended.keys).toContain(step);
+    expect(ended.keys.filter((k) => /^m\d/.test(k))).toEqual(ids(0, 40));
+    // Nothing in common with the page: it starts over from there.
+    const s = reconcile(before, fromHistory(records(50, 60), "codex", false))!;
+    expect(s.keys).toEqual(ids(50, 60));
+  });
+
+  it("shows the kept page first, then only what the record has", () => {
+    const kept = fromHistory(history.slice(0, 3), "claude", true);
+    const page = fromHistory(history.slice(2), "claude", false);
+    const more = ev("delta", {
+      channel: "text",
+      item: "m9",
+      text: "And now",
+    });
+    let s = reducer(emptyShown(), { type: "kept", page: kept });
+    expect(s.state.keys).toEqual(kept.keys);
+    expect(s.state.blocks.get("toolu_1")!.tool!.status).toBe("running");
+    s = reducer(s, { type: "live", events: [more], agent: "claude" });
+    expect(s.state.keys).toHaveLength(kept.keys.length + 1);
+    s = reducer(s, { type: "initial", page });
+    expect(s.since).toBeNull();
+    // As without a kept page: what only that had is gone, what came live is
+    // there once.
+    let plain = reducer(emptyShown(), {
+      type: "live",
+      events: [more],
+      agent: "claude",
+    });
+    plain = reducer(plain, { type: "initial", page });
+    expect(shape(s.state)).toEqual(shape(plain.state));
+    expect(blocks(s.state).filter((b) => b.text === "And now")).toHaveLength(1);
   });
 
   it("follows records another client writes without duplicating", () => {
@@ -652,6 +809,24 @@ describe("media", () => {
     );
     expect(m.urls).toEqual(["http://localhost:5173/"]);
     expect(m.paths).toEqual(["out/shot.png"]);
+  });
+  it("takes a Markdown link's target, not a label naming the file", () => {
+    const text = [0, 1, 2, 3]
+      .map((i) => `- [sg-0${i}.png](file:///x/works/sg-0${i}.png)`)
+      .join("\n");
+    expect(mentions(text, "/w").paths).toEqual(
+      [0, 1, 2, 3].map((i) => `/x/works/sg-0${i}.png`),
+    );
+    expect(
+      mentions('![shot.png](out/shot.png "Shot") and [a](./b.png)', "/w").paths,
+    ).toEqual(["out/shot.png", "b.png"]);
+  });
+  it("lists up to 100 media paths, or the cap given", () => {
+    const text = Array.from({ length: 120 }, (_, i) => `out/${i}.png`).join(
+      " ",
+    );
+    expect(mentions(text, "/w").paths).toHaveLength(100);
+    expect(mentions(text, "/w", 6).paths).toHaveLength(6);
   });
 });
 

@@ -32,8 +32,7 @@ const (
 
 const (
 	passwordFile    = "access-password.json"
-	defaultUsername = "workbench"
-	basicChallenge  = `Basic realm="Agent Workbench", charset="UTF-8"`
+	defaultUsername = "magi-dock"
 	// Failed sign-ins allowed per client address and minute.
 	signInLimit = 10
 )
@@ -170,7 +169,7 @@ func (s *Server) originAllowed(r *http.Request, access hostAccess) bool {
 // its normalized form.
 func originRefusal(r *http.Request, access hostAccess) string {
 	if o, ok := normalizeOrigin(r.Header.Get("Origin")); ok && access == hostAuth {
-		return "changes from " + o + " are refused: add it to Allowed origins in Settings on the workbench computer"
+		return "changes from " + o + " are refused: add it to Allowed origins in Settings on the Magi Dock computer"
 	}
 	return "invalid origin"
 }
@@ -358,8 +357,8 @@ func (s *Server) checkPassword(w http.ResponseWriter, r *http.Request) bool {
 	}
 	s.mu.Unlock()
 	if !ok {
-		w.Header().Set("WWW-Authenticate", basicChallenge)
-		remotePage(w, http.StatusUnauthorized, "sign-in", "Sign in to Agent Workbench", "This workbench asks for a username and password. They are in Settings on the computer that runs it, and in access-password.json in its data directory. Reload this page to sign in again.")
+		w.Header().Set("WWW-Authenticate", s.basicChallenge())
+		remotePage(w, http.StatusUnauthorized, "sign-in", "Sign in to Magi Dock", "This Magi Dock asks for a username and password. They are in Settings on the computer that runs it, and in access-password.json in its data directory. Reload this page to sign in again.")
 	}
 	return ok
 }
@@ -373,5 +372,16 @@ func remotePage(w http.ResponseWriter, code int, kind, title, text string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
 	w.WriteHeader(code)
-	_, _ = w.Write([]byte(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Agent Workbench</title><style>body{font:15px/1.6 system-ui,sans-serif;max-width:34rem;margin:14vh auto;padding:0 20px;color:#1f1f1f;background:#fff}h1{font-size:20px;margin:0 0 8px}p{color:#555}@media (prefers-color-scheme:dark){body{color:#eee;background:#161616}p{color:#aaa}}</style></head><body><h1>` + html.EscapeString(title) + `</h1><p>` + html.EscapeString(text) + `</p></body></html>`))
+	_, _ = w.Write([]byte(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Magi Dock</title><style>body{font:15px/1.6 system-ui,sans-serif;max-width:34rem;margin:14vh auto;padding:0 20px;color:#1f1f1f;background:#fff}h1{font-size:20px;margin:0 0 8px}p{color:#555}@media (prefers-color-scheme:dark){body{color:#eee;background:#161616}p{color:#aaa}}</style></head><body><h1>` + html.EscapeString(title) + `</h1><p>` + html.EscapeString(text) + `</p></body></html>`))
+}
+
+// basicChallenge names the sign-in prompt's realm. Browsers keep one
+// username and password per realm and host, so workbenches sharing a host
+// name (other instances, other path prefixes) each get their own.
+func (s *Server) basicChallenge() string {
+	realm := "Magi Dock"
+	if instance != DefaultInstance || s.basePath() != "" {
+		realm += " (" + strings.TrimSpace(instance+" "+s.basePath()) + ")"
+	}
+	return `Basic realm="` + strings.NewReplacer(`"`, "", `\`, "").Replace(realm) + `", charset="UTF-8"`
 }

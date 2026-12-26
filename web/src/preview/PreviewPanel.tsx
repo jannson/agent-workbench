@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { api, download } from "../lib/api";
+import { withBase, storageKey } from "../lib/base";
 import { PopupMenu } from "../components/PopupMenu";
 import { absolutePath } from "./FileList";
 import {
@@ -64,7 +65,7 @@ const VIEWPORT_KEY = "workbench-preview-viewport";
 
 function storedViewport(): ViewportId {
   try {
-    const v = localStorage.getItem(VIEWPORT_KEY);
+    const v = localStorage.getItem(storageKey(VIEWPORT_KEY));
     if (VIEWPORTS.some((x) => x.id === v)) return v as ViewportId;
   } catch {
     // Blocked storage: Fit.
@@ -315,7 +316,7 @@ function TabView({
   const [shownStamp, setShownStamp] = useState<string | undefined>();
   const [viewport, setViewport] = useState<ViewportId>(storedViewport);
   // The ⋯ menu, open below its button.
-  const [more, setMore] = useState<{ x: number; y: number }>();
+  const [more, setMore] = useState<Element>();
   const stage = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -526,7 +527,7 @@ function TabView({
   const pickViewport = (v: ViewportId) => {
     setViewport(v);
     try {
-      localStorage.setItem(VIEWPORT_KEY, v);
+      localStorage.setItem(storageKey(VIEWPORT_KEY), v);
     } catch {
       // For this view only.
     }
@@ -542,7 +543,7 @@ function TabView({
   const openTab = () => {
     if (!page) return;
     if (page.preview.fileUrl) {
-      window.open(page.preview.fileUrl, "_blank", "noopener");
+      window.open(withBase(page.preview.fileUrl), "_blank", "noopener");
       return;
     }
     // A service on its preview origin: a new tab signed in with a grant of
@@ -711,21 +712,14 @@ function TabView({
             title="More actions"
             aria-haspopup="menu"
             aria-expanded={!!more}
-            // A second press closes the menu; the menu's own click-outside
-            // would close it first and this click open it again.
-            onPointerDown={(e) => more && e.stopPropagation()}
-            onClick={(e) => {
-              const r = e.currentTarget.getBoundingClientRect();
-              setMore(more ? undefined : { x: r.right - 240, y: r.bottom + 4 });
-            }}
+            onClick={(e) => setMore(more ? undefined : e.currentTarget)}
           >
             <MoreHorizontal size={14} />
           </Button>
         )}
         {more && (
           <PreviewMenu
-            x={more.x}
-            y={more.y}
+            at={more}
             path={canDownload ? absolutePath(tab.path!, cwd) : undefined}
             canNewTab={canNewTab}
             fullScreen={document.fullscreenEnabled}
@@ -750,8 +744,7 @@ function TabView({
         {view.kind === "stopped" && (
           <div className="preview-note">
             <p>
-              {tab.command} stopped (the workbench restarted, or it was
-              stopped).
+              {tab.command} stopped (Magi Dock restarted, or it was stopped).
             </p>
             <Button
               size="sm"
@@ -778,7 +771,7 @@ function TabView({
         )}
         {page && page.mode === "unavailable" && !asText && (
           <p className="preview-note">
-            Web services open only in a browser on the workbench computer, at{" "}
+            Web services open only in a browser on the Magi Dock computer, at{" "}
             {canonicalAddress(page.preview)}. Files open anywhere.
           </p>
         )}
@@ -854,8 +847,7 @@ function submitGrant(
 // The preview's less used actions. path: a file tab's absolute path, to
 // copy and download (a service has none).
 export function PreviewMenu({
-  x,
-  y,
+  at,
   path,
   canNewTab,
   fullScreen,
@@ -864,8 +856,7 @@ export function PreviewMenu({
   onFullScreen,
   onClose,
 }: {
-  x: number;
-  y: number;
+  at: Element | { x: number; y: number };
   path?: string;
   canNewTab: boolean;
   fullScreen: boolean;
@@ -879,7 +870,7 @@ export function PreviewMenu({
     action();
   };
   return (
-    <PopupMenu x={x} y={y} label="More actions" onClose={onClose}>
+    <PopupMenu at={at} label="More actions" onClose={onClose}>
       {({ copy, label }) => (
         <>
           {path && (

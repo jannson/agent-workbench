@@ -30,7 +30,6 @@ type Server struct {
 	Assets               fs.FS
 	Host                 string
 	Pairing              string
-	BasePath             string
 	controlToken         string
 	allowSameOriginFrame bool
 	initErr              error
@@ -52,6 +51,9 @@ type Server struct {
 	localSignin atomic.Bool
 	// allowedOrigins may make changes besides the page's own host (auth.go).
 	allowedOrigins []string
+	// base is the path prefix the pages are served under, prevBase the one
+	// before a change from Settings (basepath.go).
+	base, prevBase atomic.Value
 	auth           map[string]time.Time
 	grants         map[string]grant
 	attempts       map[string][]time.Time
@@ -92,13 +94,10 @@ func NewServer(m *Manager, assets fs.FS, host, pairing string) *Server {
 }
 
 func NewServerWithOptions(m *Manager, assets fs.FS, host, pairing string, options ServerOptions) (*Server, error) {
-	basePath, err := NormalizeBasePath(options.BasePath)
-	if err != nil {
-		return nil, err
-	}
-	s := &Server{Manager: m, Assets: assets, Host: host, Pairing: pairing, BasePath: basePath, controlToken: options.ControlToken, allowSameOriginFrame: options.AllowSameOriginFrame, auth: map[string]time.Time{}, grants: map[string]grant{}, attempts: map[string][]time.Time{}, fileGrants: map[string]fileGrant{}, build: assetBuild(assets), compress: compressor(), authChanged: newNotifier()}
-	if _, port, err := net.SplitHostPort(host); err == nil {
+	s := &Server{Manager: m, Assets: assets, Host: host, Pairing: pairing, controlToken: options.ControlToken, allowSameOriginFrame: options.AllowSameOriginFrame, auth: map[string]time.Time{}, grants: map[string]grant{}, attempts: map[string][]time.Time{}, fileGrants: map[string]fileGrant{}, build: assetBuild(assets), compress: compressor(), authChanged: newNotifier()}
+	if h, port, err := net.SplitHostPort(host); err == nil {
 		m.mu.Lock()
+		m.previewHost = h
 		m.previewPort = port
 		m.mu.Unlock()
 	}
@@ -115,6 +114,11 @@ func NewServerWithOptions(m *Manager, assets fs.FS, host, pairing string, option
 	}
 	if s.initErr == nil {
 		s.allowedOrigins, s.initErr = loadAllowedOrigins(m.store.db)
+	}
+	if s.initErr == nil {
+		var base string
+		base, s.initErr = loadBasePath(m.store.db)
+		s.base.Store(base)
 	}
 	if s.initErr == nil {
 		switch s.remote {
@@ -168,7 +172,7 @@ func (s *Server) authorized(r *http.Request) bool {
 // settings is what the Settings dialog shows; secrets are fetched apart.
 func (s *Server) settings(r *http.Request) map[string]any {
 	s.mu.Lock()
-	out := map[string]any{"remoteAccess": s.remote, "localSignin": s.localSignin.Load(), "thisComputer": thisComputer(r), "allowedOrigins": s.allowedOrigins, "signedIn": s.signedInLocked()}
+	out := map[string]any{"remoteAccess": s.remote, "localSignin": s.localSignin.Load(), "thisComputer": thisComputer(r), "allowedOrigins": s.allowedOrigins, "signedIn": s.signedInLocked(), "basePath": s.basePath()}
 	if s.user != "" {
 		out["username"] = s.user
 	}
@@ -190,7 +194,7 @@ func (s *Server) ensurePairingCode() error {
 	return nil
 }
 func (s *Server) sessionCookie(w http.ResponseWriter, key string) {
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: key, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: s.publicPath("/"), MaxAge: 43200})
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: key, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: s.cookiePath(), MaxAge: 43200})
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -198,6 +202,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/local/shutdown" {
 		// Before the host and origin rules: the command is not a page.
 		s.localShutdown(w, r)
+		return
+	}
+	if r.URL.Path == "/api/local/before-restart" {
+		s.localBeforeRestart(w, r)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/local/") {
@@ -208,29 +216,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.controlAPI(w, r)
 		return
 	}
-	if strings.HasPrefix(r.Host, "p-") && strings.HasSuffix(r.Host, ".agent.localhost:"+strings.Split(s.Host, ":")[1]) {
+	if _, ok := s.previewID(r.Host); ok {
 		s.preview(w, r)
 		return
-	}
-	path, matched, redirect := s.browserPath(r.URL.Path)
-	if redirect {
-		http.Redirect(w, r, s.publicPath("/"), http.StatusPermanentRedirect)
-		return
-	}
-	if !matched {
-		http.NotFound(w, r)
-		return
-	}
-	if path != r.URL.Path {
-		cloned := r.Clone(r.Context())
-		urlCopy := *r.URL
-		urlCopy.Path = path
-		cloned.URL = &urlCopy
-		r = cloned
 	}
 	access := s.hostAccess(r)
 	if access == hostDenied {
 		http.Error(w, "unrecognized host", 403)
+		return
+	}
+	// Previews and the agents' API above keep the root (basepath.go).
+	if s.underBase(w, r) {
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, filesPrefix) {
@@ -250,7 +246,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		default:
-			remotePage(w, http.StatusForbidden, "off", "Access from other devices is off", "This workbench only answers on the computer that runs it. To use it from here, open Settings there and choose a pairing code or a password for other devices.")
+			remotePage(w, http.StatusForbidden, "off", "Access from other devices is off", "This Magi Dock only answers on the computer that runs it. To use it from here, open Settings there and choose a pairing code or a password for other devices.")
 			return
 		}
 	}
@@ -338,6 +334,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // static serves the web app's files.
 func (s *Server) static(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" && r.Method != "HEAD" {
+		// A change sent to a page address (an API call that missed): not
+		// the page, which the caller would read as its answer.
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Cache-Control", "no-cache")
 	path := strings.TrimPrefix(r.URL.Path, "/")
 	if path == "" {
@@ -373,7 +376,7 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasSuffix(path, ".html") {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		data = browserIndex(data, s.BasePath)
+		data = basePage(data, s.basePath())
 	}
 	// The tab icon: with nosniff, browsers show it only by its own type.
 	if strings.HasSuffix(path, ".svg") {
@@ -644,12 +647,18 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if parts[2] == "options" && r.Method == "PATCH" {
-			var o Options
-			if err := decode(w, r, &o); err != nil {
+			// Only the settings that change: the page may not know yet
+			// of others chosen elsewhere.
+			var change json.RawMessage
+			err := decode(w, r, &change)
+			if err == nil {
+				err = json.Unmarshal(change, &Options{})
+			}
+			if err != nil {
 				bad(w, err)
 				return
 			}
-			if err := m.SetOptions(id, o); err != nil {
+			if _, err := m.changeOptions(id, func(o *Options) { _ = json.Unmarshal(change, o) }, true); err != nil {
 				bad(w, err)
 				return
 			}
@@ -772,6 +781,33 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, s.settings(r))
+	case path == "settings/base-path" && r.Method == "PUT":
+		var input struct {
+			BasePath string `json:"basePath"`
+		}
+		if err := decode(w, r, &input); err != nil {
+			bad(w, err)
+			return
+		}
+		base, err := SaveBasePath(m.store, input.BasePath)
+		if err != nil {
+			bad(w, err)
+			return
+		}
+		// Pages move to the new address; the old one moves there too.
+		if old := s.basePath(); old != base {
+			s.prevBase.Store(old)
+		}
+		s.base.Store(base)
+		// The device that saved stays signed in under the new prefix.
+		s.mu.Lock()
+		if s.validSessionLocked(r) {
+			c, _ := r.Cookie(sessionCookie)
+			s.sessionCookie(w, c.Value)
+		}
+		s.mu.Unlock()
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, s.settings(r))
 	case path == "settings/signout-others" && r.Method == "POST":
 		s.mu.Lock()
 		if s.remote != remotePairing {
@@ -828,13 +864,22 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, m.PreferencesView())
 	case path == "preferences" && r.Method == "PATCH":
 		var v struct {
-			Suggestions  *bool `json:"suggestions"`
-			PreventSleep *bool `json:"preventSleep"`
-			PreventLock  *bool `json:"preventLock"`
+			Suggestions         *bool        `json:"suggestions"`
+			PreventSleep        *bool        `json:"preventSleep"`
+			PreventLock         *bool        `json:"preventLock"`
+			ContinueAfterUpdate *bool        `json:"continueAfterUpdate"`
+			AssistantDetail     *DetailLevel `json:"assistantDetail"`
+			SessionDetail       *DetailLevel `json:"sessionDetail"`
 		}
 		if err := decode(w, r, &v); err != nil {
 			bad(w, err)
 			return
+		}
+		for _, d := range []*DetailLevel{v.AssistantDetail, v.SessionDetail} {
+			if d != nil && !d.valid() {
+				bad(w, fmt.Errorf("unknown level of detail %q", *d))
+				return
+			}
 		}
 		p := m.Preferences()
 		if v.Suggestions != nil {
@@ -845,6 +890,15 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 		if v.PreventLock != nil {
 			p.PreventLock = *v.PreventLock
+		}
+		if v.ContinueAfterUpdate != nil {
+			p.ContinueAfterUpdate = *v.ContinueAfterUpdate
+		}
+		if v.AssistantDetail != nil {
+			p.AssistantDetail = *v.AssistantDetail
+		}
+		if v.SessionDetail != nil {
+			p.SessionDetail = *v.SessionDetail
 		}
 		if err := m.SetPreferences(p); err != nil {
 			bad(w, err)
@@ -864,6 +918,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			bad(w, err)
 			return
 		}
+		m.AdjustMemory()
 		writeJSON(w, p)
 	case path == "workspaces" && r.Method == "GET":
 		v, err := m.catalog.Workspaces()
@@ -997,6 +1052,23 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		writeJSON(w, created)
+	case path == "engines/warm" && r.Method == "POST":
+		// The first message of a new session is being written.
+		var v struct {
+			Agent, Cwd string
+			Options    *Options `json:",omitempty"`
+		}
+		if err := decode(w, r, &v); err != nil {
+			bad(w, err)
+			return
+		}
+		if err := m.WarmNew(v.Agent, v.Cwd, v.Options); err != nil {
+			bad(w, err)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true})
+	case path == "engines/starting" && r.Method == "GET":
+		writeJSON(w, m.EngineStarting(r.URL.Query().Get("agent"), r.URL.Query().Get("cwd")))
 	case path == "events" && r.Method == "GET":
 		s.events(w, r)
 	case path == "uploads" && r.Method == "POST":
@@ -1015,7 +1087,6 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			bad(w, err)
 			return
 		}
-		up.URL = s.publicPath(up.URL)
 		writeJSON(w, up)
 	case path == "uploads/files" && r.Method == "POST":
 		// A file of any kind for a message: its bytes, its name in the query.
@@ -1034,6 +1105,10 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.serveUpload(w, r, strings.TrimPrefix(path, "uploads/"))
 	case path == "history" && r.Method == "GET":
 		id := r.URL.Query().Get("session")
+		if r.URL.Query().Get("kept") != "" {
+			m.keptHistory(w, r, id)
+			return
+		}
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		if limit <= 0 || limit > 500 {
 			limit = 200
@@ -1047,9 +1122,21 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		native := rt.session
 		live := rt.turn
 		own := rt.proc != nil
+		var fork *forkSource
+		if native.Agent == "claude" && native.NativeID == "" && rt.fork != nil {
+			f := *rt.fork
+			fork = &f
+		}
 		m.mu.Unlock()
-		v, err := m.catalog.HistoryWithState(native, r.URL.Query().Get("before"), limit, own, live)
-		if errors.Is(err, errNoTranscript) && (own || rt.fork != nil) {
+		deletions := m.kept.deletions()
+		var v HistoryPage
+		var err error
+		if fork != nil {
+			v, err = m.catalog.pendingForkHistory(native, *fork, r.URL.Query().Get("before"), limit)
+		} else {
+			v, err = m.catalog.HistoryWithState(native, r.URL.Query().Get("before"), limit, own, live)
+		}
+		if errors.Is(err, errNoTranscript) && (own || fork != nil) {
 			// A new session's engine runs here but Claude has not written
 			// its transcript yet: nothing to show before the live events.
 			v, err = HistoryPage{Events: []Event{}}, nil
@@ -1072,6 +1159,11 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			v.Events = dropLiveTurnSummary(v.Events)
 		}
 		writeJSON(w, v)
+		// The next time this session is opened it shows at once
+		// (history_kept.go).
+		if fork == nil && native.NativeID != "" && limit == historyPageSize && r.URL.Query().Get("before") == "" && len(v.Events) > 0 {
+			go m.keepHistory(native.ID, v, deletions)
+		}
 	case path == "download" && (r.Method == "GET" || r.Method == "HEAD"):
 		s.download(w, r)
 	case (path == "media" || path == "thumb") && r.Method == "GET":
@@ -1088,6 +1180,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.textFile(w, r)
 	case path == "snippets" && (r.Method == "GET" || r.Method == "PUT"):
 		s.snippetsAPI(w, r)
+	case path == "wiki" || path == "wiki/media":
+		s.wikiAPI(w, r, path)
 	case path == "resolve" && r.Method == "GET":
 		// Where a path a session wrote is, relative to its directory, so the
 		// page can show it in its file list.
@@ -1271,10 +1365,10 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			}
 			err = endErr
 		case "command":
-			var v struct{ Name, Args string }
+			var v struct{ Name, Args, Replaces string }
 			if err = decode(w, r, &v); err == nil {
 				var res CommandResult
-				if res, err = m.RunCommand(id, v.Name, v.Args); err == nil {
+				if res, err = m.runCommand(id, v.Name, v.Args, v.Replaces); err == nil {
 					writeJSON(w, res)
 					return
 				}
@@ -1284,7 +1378,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			// only for a browser on it (elsewhere, paths download).
 			var v struct{ Path, Base string }
 			if !thisComputer(r) {
-				err = errors.New("Show in Files opens on the workbench computer; download the file instead")
+				err = errors.New("Show in Files opens on the Magi Dock computer; download the file instead")
 			} else if err = decode(w, r, &v); err == nil {
 				if err = m.Attach(id); err == nil {
 					var full, rel string
@@ -1330,6 +1424,12 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			if err = decode(w, r, &v); err == nil {
 				err = m.StopBackground(id, v.Task)
 			}
+		case "schedule":
+			// One of a dsh session's scheduled tasks: run, pause, resume, delete.
+			var v struct{ Task, Action string }
+			if err = decode(w, r, &v); err == nil {
+				err = m.ChangeSchedule(id, v.Task, v.Action)
+			}
 		case "to-background":
 			var v struct{ ToolUseID string }
 			if err = decode(w, r, &v); err == nil {
@@ -1339,6 +1439,32 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			err = m.Stop(id, false)
 		case "resume":
 			err = m.Start(id)
+		case "fork":
+			// A new session with the conversation up to a reply.
+			var v struct{ At string }
+			if err = decode(w, r, &v); err == nil {
+				if v.At == "" {
+					err = errors.New("no reply was named")
+				} else if err = m.forkable(id); err == nil {
+					var forked string
+					if forked, err = m.Fork(id, v.At); err == nil {
+						writeJSON(w, CommandResult{Session: forked})
+						return
+					}
+				}
+			}
+		case "allow-denied":
+			// Codex: what its auto-review denied, once.
+			var v struct{ Review string }
+			if err = decode(w, r, &v); err == nil {
+				err = m.AllowDenied(id, v.Review)
+			}
+		case "continue-account":
+			// Claude: go on under the account signed in now.
+			err = m.ContinueAccount(id)
+		case "warm":
+			// A message is being written.
+			m.Warm(id)
 		case "reply":
 			var v struct {
 				ID, Decision, Message string
@@ -1529,7 +1655,15 @@ func mediaHeaders(w http.ResponseWriter, mime string) {
 // its sniffed type; when it cannot, it has answered the request.
 func (s *Server) openMedia(w http.ResponseWriter, r *http.Request) (*os.File, os.FileInfo, string, bool) {
 	q := r.URL.Query()
-	path := q.Get("path")
+	return openMediaAt(w, r, q.Get("path"), func(path string) (string, error) {
+		full, _, err := s.Manager.ResolvePath(q.Get("session"), q.Get("base"), path)
+		return full, err
+	})
+}
+
+// openMediaAt is openMedia for a path that resolve turns into the file to
+// serve: a session's, or the wiki's (docs/architecture.md#wiki-browser).
+func openMediaAt(w http.ResponseWriter, r *http.Request, path string, resolve func(string) (string, error)) (*os.File, os.FileInfo, string, bool) {
 	ext := strings.ToLower(filepath.Ext(path))
 	var video bool
 	var limit int64
@@ -1542,7 +1676,7 @@ func (s *Server) openMedia(w http.ResponseWriter, r *http.Request) (*os.File, os
 		http.Error(w, "unsupported media type", http.StatusUnsupportedMediaType)
 		return nil, nil, "", false
 	}
-	full, _, err := s.Manager.ResolvePath(q.Get("session"), q.Get("base"), path)
+	full, err := resolve(path)
 	if err == nil {
 		// Stat first: opening a FIFO would wait for a writer.
 		if info, statErr := os.Stat(full); statErr == nil && !info.Mode().IsRegular() {
@@ -1662,16 +1796,62 @@ func listFolder(full string, entries []os.DirEntry, show string, name func(strin
 	return out
 }
 
+func (s *Server) canonicalHosts() []string {
+	return []string{s.Host}
+}
+
+func (s *Server) isCanonicalHost(host string) bool {
+	for _, h := range s.canonicalHosts() {
+		if strings.EqualFold(host, h) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) previewID(host string) (string, bool) {
+	if !strings.HasPrefix(host, "p-") {
+		return "", false
+	}
+	for _, canonical := range s.canonicalHosts() {
+		suffix := "." + canonical
+		if strings.HasSuffix(host, suffix) {
+			return strings.TrimSuffix(strings.TrimPrefix(host, "p-"), suffix), true
+		}
+	}
+	return "", false
+}
+
+func (s *Server) isPreviewOrigin(origin string) bool {
+	for _, h := range s.canonicalHosts() {
+		if origin == "http://"+h {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) previewFrameAncestors() string {
+	origins := make([]string, 0, 2)
+	for _, h := range s.canonicalHosts() {
+		origins = append(origins, "http://"+h)
+	}
+	return "frame-ancestors " + strings.Join(origins, " ")
+}
+
 func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
-	host := strings.Split(r.Host, ":")[0]
-	id := strings.TrimSuffix(strings.TrimPrefix(host, "p-"), ".agent.localhost")
+	id, ok := s.previewID(r.Host)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
 	p := s.Manager.FindPreview(id)
 	if p == nil {
 		http.NotFound(w, r)
 		return
 	}
 	if r.URL.Path == "/__authorize" && r.Method == "POST" {
-		if r.Header.Get("Origin") != "http://"+s.Host {
+		if !s.isPreviewOrigin(r.Header.Get("Origin")) {
 			http.Error(w, "invalid origin", 403)
 			return
 		}
@@ -1702,7 +1882,7 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Security-Policy", "frame-ancestors http://"+s.Host)
+	w.Header().Set("Content-Security-Policy", s.previewFrameAncestors())
 	p.ServeHTTP(w, r)
 }
 func Run(ctx context.Context, m *Manager, assets fs.FS, addr, code string) error {
@@ -1714,7 +1894,7 @@ func RunWithOptions(ctx context.Context, m *Manager, assets fs.FS, addr, code st
 	if err != nil || port == "" {
 		return errors.New("listen address must be <host>:<port>")
 	}
-	handler, err := NewServerWithOptions(m, assets, "agent.localhost:"+port, code, options)
+	handler, err := NewServerWithOptions(m, assets, "magi.localhost:"+port, code, options)
 	if err != nil {
 		return err
 	}
@@ -1737,7 +1917,7 @@ func RunWithOptions(ctx context.Context, m *Manager, assets fs.FS, addr, code st
 		mode = "systemd"
 	}
 	handler.listen, handler.mode, handler.started = addr, mode, time.Now()
-	if err := writeServerInfo(m.store.dir, ServerInfo{PID: os.Getpid(), Listen: addr, Version: Version, BasePath: handler.BasePath, Mode: mode, Token: handler.stopToken}); err != nil {
+	if err := writeServerInfo(m.store.dir, ServerInfo{PID: os.Getpid(), Listen: addr, Version: Version, Mode: mode, Token: handler.stopToken}); err != nil {
 		listener.Close()
 		return err
 	}

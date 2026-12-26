@@ -143,7 +143,7 @@ func (s *Store) Forget(id string) error {
 		"DELETE FROM session_activity WHERE id = ?1",
 		"DELETE FROM file_previews WHERE session = ?1",
 		"DELETE FROM preview_tabs WHERE session = ?1",
-		"DELETE FROM settings WHERE key = 'options:' || ?1 OR key = 'telemetry:' || ?1 OR key = 'goal:' || ?1 OR key = 'fork:' || ?1",
+		"DELETE FROM settings WHERE key = 'options:' || ?1 OR key = 'telemetry:' || ?1 OR key = 'goal:' || ?1 OR key = 'team:' || ?1 OR key = 'schedules:' || ?1 OR key = 'fork:' || ?1",
 		"DELETE FROM cache WHERE key = 'history_usage:' || ?1",
 	} {
 		if _, err := s.db.Exec(q, id); err != nil {
@@ -289,6 +289,9 @@ func (s *Store) Size() int64 {
 // long, and compacts the file.
 func (s *Store) Tidy() {
 	before := time.Now().Add(-eventRetention)
+	if _, err := s.db.Exec(`DELETE FROM control_receipts WHERE created < ?`, time.Now().UTC().Add(-30*24*time.Hour).Format(time.RFC3339)); err != nil {
+		fmt.Fprintln(os.Stderr, "prune control receipts:", err)
+	}
 	if n, err := s.Prune(before, eventsPerSession); err != nil {
 		fmt.Fprintln(os.Stderr, "prune events:", err)
 	} else if n > 0 {

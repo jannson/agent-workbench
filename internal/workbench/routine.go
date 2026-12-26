@@ -812,7 +812,8 @@ func (m *Manager) scheduleRoutine(v Routine, now time.Time) {
 
 // loadRoutines schedules the stored routines from now on (what fell due
 // while the workbench was not running is skipped) and ends the runs a
-// previous process left open: their messages and commands ended with it.
+// previous process left open: their messages and commands ended with it,
+// but for those whose session goes on after an update (continue.go).
 func (m *Manager) loadRoutines() {
 	now := m.rt.now()
 	list, err := m.store.routines()
@@ -824,8 +825,15 @@ func (m *Manager) loadRoutines() {
 		m.scheduleRoutine(v, now)
 	}
 	open, _ := m.store.openRuns()
+	m.loadContinuing(time.Now())
 	for _, run := range open {
-		run.Status, run.Error, run.Finished = "failed", "the workbench restarted before it ended", nowStamp()
+		m.mu.Lock()
+		goesOn := m.runGoesOn(run.ID)
+		m.mu.Unlock()
+		if goesOn {
+			continue
+		}
+		run.Status, run.Error, run.Finished = "failed", "Magi Dock restarted before it ended", nowStamp()
 		_ = m.store.saveRun(run)
 	}
 }
@@ -840,10 +848,15 @@ func (m *Manager) RunRoutines(ctx context.Context) {
 	m.loadRoutines()
 	m.endOpenChanges()
 	m.ensureShared()
-	// Agents' messages queued before a restart go out again (queues live in
-	// memory), once sessions are known.
+	// Once sessions are known, those an update cut short go on
+	// (continue.go). Then agents' messages queued before the restart go out
+	// again (queues live in memory): they add to that work.
 	m.started = time.Now()
-	time.AfterFunc(3*time.Second, m.recoverMessages)
+	time.AfterFunc(3*time.Second, func() {
+		left := m.messagesLeft()
+		m.continueSessions()
+		m.recoverMessages(left)
+	})
 	// Receivers gone idle without replying (agent_messages.go).
 	go m.messageFallbackLoop(ctx.Done())
 	// Installed assistants' catalogs: what they could update, daily.
@@ -906,7 +919,7 @@ func (m *Manager) dueRoutines(now time.Time) time.Duration {
 				m.recordRun(RoutineRun{ID: token()[:16], Routine: v.ID, Name: v.Name, Due: d.at.UTC().Format(time.RFC3339), Started: nowStamp(), Finished: nowStamp(), Status: "skipped", Error: name + " is turned off"})
 			}
 		} else if now.Sub(d.at) > routineLate {
-			m.recordRun(RoutineRun{ID: token()[:16], Routine: v.ID, Name: v.Name, Due: d.at.UTC().Format(time.RFC3339), Started: nowStamp(), Finished: nowStamp(), Status: "skipped", Error: "missed: the workbench was not running or the computer was asleep"})
+			m.recordRun(RoutineRun{ID: token()[:16], Routine: v.ID, Name: v.Name, Due: d.at.UTC().Format(time.RFC3339), Started: nowStamp(), Finished: nowStamp(), Status: "skipped", Error: "missed: Magi Dock was not running or the computer was asleep"})
 		} else {
 			m.startRun(v, d.at, true)
 		}
@@ -1227,7 +1240,7 @@ func (m *Manager) endRun(run RoutineRun, status, reason string, notify bool) {
 // when there is something to look at or do.
 const (
 	quietMark  = "[Nothing for you]"
-	reportNote = "\n\n(Workbench: your last reply is shown to the user as this routine's report. If nothing in it needs them to look or act, end it with the line " + quietMark + " and they are not told.)"
+	reportNote = "\n\n(Magi Dock: your last reply is shown to the user as this routine's report. If nothing in it needs them to look or act, end it with the line " + quietMark + " and they are not told.)"
 )
 
 // reportOf is a turn's last reply as a run's report, without the quiet
@@ -1276,6 +1289,9 @@ func (m *Manager) routineTurnEnded(id, session string, failed bool, reason, repl
 		run.Session = session
 	}
 	if failed {
+		if m.holdFailure(id, session, reason) {
+			return
+		}
 		m.endRun(run, "failed", reason, true)
 		return
 	}

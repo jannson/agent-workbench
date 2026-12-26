@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Archive, Trash2 } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog";
 import { Button } from "../components/ui/button";
+import { deleteEffect } from "../lib/agents";
 import { api } from "../lib/api";
 import type { FolderOp } from "./Sidebar";
 
@@ -15,6 +16,7 @@ type Result = {
   automated: number;
   claude: number;
   agy?: number;
+  dsh?: number;
   skipped: Skip[];
   failed: Skip[];
 };
@@ -61,7 +63,11 @@ export function FolderDialog({
   };
   const verb = op === "delete" ? "Delete" : "Archive";
   const nothing =
-    plan && plan.codex === 0 && plan.claude === 0 && (plan.agy ?? 0) === 0;
+    plan &&
+    plan.codex === 0 &&
+    plan.claude === 0 &&
+    (plan.agy ?? 0) === 0 &&
+    (plan.dsh ?? 0) === 0;
   return (
     <Dialog
       open
@@ -103,19 +109,24 @@ export function FolderDialog({
                     from Antigravity. This cannot be undone.
                   </li>
                 )}
+                {(plan.dsh ?? 0) > 0 && (
+                  <li>
+                    {count(plan.dsh!, "DSH session")} {deleteEffect("dsh")}
+                  </li>
+                )}
                 {plan.claude > 0 && (
                   <li>
-                    {count(plan.claude, "Claude session")} will be hidden from
-                    the sidebar: Claude Code cannot archive or delete them, and
-                    their records stay as they are.
+                    {op === "delete"
+                      ? `${count(plan.claude, "Claude session")} ${deleteEffect("claude")}`
+                      : `${count(plan.claude, "session")} of other agents will be hidden from the sidebar: only Codex can archive. Their records stay as they are.`}
                   </li>
                 )}
               </ul>
             )}
             {plan.skipped.length > 0 && (
               <p className="subtle">
-                {count(plan.skipped.length, "session")} at work or open in
-                another client will be skipped.
+                {count(plan.skipped.length, "session")} at work, open in another
+                client or also recorded in another folder will be skipped.
               </p>
             )}
           </>
@@ -127,11 +138,19 @@ export function FolderDialog({
                 `${op === "delete" ? "Deleted" : "Archived"} ${count(done.codex, "Codex session")}${done.automated > 0 ? ` (${done.automated.toLocaleString()} codex exec runs)` : ""}. `}
               {(done.agy ?? 0) > 0 &&
                 `Deleted ${count(done.agy!, "Antigravity session")}. `}
+              {(done.dsh ?? 0) > 0 &&
+                `Deleted ${count(done.dsh!, "DSH session")}. `}
               {done.claude > 0 &&
-                `Hid ${count(done.claude, "session")}. `}
+                (op === "delete"
+                  ? `Deleted ${count(done.claude, "Claude session")}. `
+                  : `Hid ${count(done.claude, "session")}. `)}
               {done.skipped.length > 0 &&
-                `Skipped ${count(done.skipped.length, "session")} at work or in another client.`}
-              {done.codex + (done.agy ?? 0) + done.claude + done.skipped.length ===
+                `Skipped ${count(done.skipped.length, "session")} at work, in another client or also in another folder.`}
+              {done.codex +
+                (done.agy ?? 0) +
+                (done.dsh ?? 0) +
+                done.claude +
+                done.skipped.length ===
                 0 && "Nothing changed."}
             </p>
             {done.failed.length > 0 && (

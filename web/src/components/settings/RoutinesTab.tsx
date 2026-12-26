@@ -1,3 +1,4 @@
+import { agentLabel } from "../../lib/agents";
 import { useCallback, useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, Pencil, Plus, Trash2 } from "lucide-react";
 import { api } from "../../lib/api";
@@ -88,7 +89,7 @@ export function RoutinesTab({
       return t.background
         ? `In the background, as ${t.assistant}`
         : "To the assistant " + t.assistant;
-    return `New ${t.agent === "claude" ? "Claude" : t.agent === "codex" ? "Codex" : "Antigravity"} session in ${t.cwd}`;
+    return `New ${agentLabel(t.agent)} session in ${t.cwd}`;
   };
   // Who made it, when not the user in this page.
   const made = (r: Routine) => {
@@ -120,8 +121,8 @@ export function RoutinesTab({
       <section className="settings-section">
         <h3>Routines</h3>
         <p className="subtle">
-          Messages and commands this computer runs on a schedule, while the
-          workbench runs. A run it misses is skipped.
+          Messages and commands this computer runs on a schedule, while Magi
+          Dock runs. A run it misses is skipped.
         </p>
         <Button
           variant="outline"

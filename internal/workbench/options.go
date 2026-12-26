@@ -27,6 +27,12 @@ func mergeOptions(base, override Options) Options {
 	if override.Permissions != "" {
 		base.Permissions = override.Permissions
 	}
+	if override.Team != "" {
+		base.Team = override.Team
+	}
+	if override.Compact != "" {
+		base.Compact = override.Compact
+	}
 	return base
 }
 
@@ -66,6 +72,10 @@ func codexPermissions(sandbox map[string]any, reviewer string) string {
 func builtinDefaults(agent string) Options {
 	if agent == "codex" {
 		return Options{Permissions: codexAutoReview}
+	}
+	if agent == "dsh" {
+		// dsh has no automatic review; its own default applies.
+		return Options{}
 	}
 	return Options{Permissions: "auto"}
 }

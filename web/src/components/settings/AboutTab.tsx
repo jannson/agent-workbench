@@ -1,8 +1,8 @@
+import { agentName } from "../../lib/agents";
 import { useEffect, useState } from "react";
 import { ArrowUpRight, Check, Copy, RefreshCw } from "lucide-react";
 import { api } from "../../lib/api";
 import {
-  AGENT_NAMES,
   ENGINES,
   bytes,
   diagnostics,
@@ -18,7 +18,60 @@ import {
   restartEffect,
   updateUnderWay,
 } from "../../lib/update";
+import { usePreferences } from "../../composer/suggestion";
+import { ContinueToggle } from "../ContinueToggle";
 import { Button } from "../ui/button";
+import { UnitPlate } from "../../slassgear-vi";
+import { OTHER_UNITS, SeriesMark } from "../Logo";
+
+// Restrained industrial nameplate card for SG-00 Magi Dock (About tab).
+export function UnitNameplate({
+  version,
+  license = "MIT",
+}: {
+  version: string;
+  license?: string;
+}) {
+  return (
+    <div className="about-nameplate">
+      <div className="about-nameplate-main">
+        <UnitPlate lang="en" />
+        <div className="about-nameplate-info">
+          <div className="about-nameplate-title">
+            <strong>SG-00 Magi Dock</strong>
+            <span className="about-nameplate-ver">{version}</span>
+          </div>
+          <p className="subtle">
+            Local-first command dock for Claude Code, Codex, Antigravity and
+            DeepSeek Harness. Drives your official CLIs directly and keeps
+            logins and session records on this machine.
+          </p>
+          <p className="about-nameplate-meta">{license} · Offline-First</p>
+        </div>
+      </div>
+      <div className="about-nameplate-foot">
+        <span>
+          SlassGear Toolkit · Made by winkidney ·{" "}
+          <a href="https://slassgear.com" target="_blank" rel="noreferrer">
+            slassgear.com <ArrowUpRight size={11} aria-hidden />
+          </a>
+        </span>
+        <span className="about-nameplate-series">
+          {OTHER_UNITS.map((u) => (
+            <a
+              key={u.id}
+              href={`https://slassgear.com/#sg-${u.id}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <SeriesMark id={u.id} /> SG-{u.id} {u.name}
+            </a>
+          ))}
+        </span>
+      </div>
+    </div>
+  );
+}
 
 const HOME_SOURCES: Record<string, string> = {
   setting: " (chosen in Settings)",
@@ -56,7 +109,7 @@ export function CopyValue({ id, value }: { id: string; value: string }) {
 
 // Exported for tests.
 export function AgentRow({ agent }: { agent: AboutAgent }) {
-  const name = AGENT_NAMES[agent.name] ?? agent.name;
+  const name = agentName(agent.name);
   return (
     <div className="about-agent">
       <div className="about-agent-head">
@@ -111,6 +164,7 @@ export function AboutTab({ active }: { active: boolean }) {
   // sessions to confirm a restart over.
   const [installing, setInstalling] = useState("");
   const [confirm, setConfirm] = useState<Busy[] | null>(null);
+  const { prefs } = usePreferences(active);
   const lastState = about?.update?.last?.state;
   // While an update runs, About is read again until the workbench it
   // restarts says how it went; requests fail meanwhile.
@@ -188,7 +242,8 @@ export function AboutTab({ active }: { active: boolean }) {
   return (
     <>
       <section className="settings-section">
-        <h3>Agent Workbench</h3>
+        <UnitNameplate version={w.version} license={w.license} />
+        <h3>Magi Dock</h3>
         <dl className="about-list">
           <dt>Version</dt>
           <dd>
@@ -230,7 +285,7 @@ export function AboutTab({ active }: { active: boolean }) {
           <dd>
             {w.platform} · {w.go}
           </dd>
-          {w.instance && w.instance !== "agent-workbench" && (
+          {w.instance && w.instance !== "magi-dock" && (
             <>
               <dt>Instance</dt>
               <dd>
@@ -324,7 +379,9 @@ export function AboutTab({ active }: { active: boolean }) {
               ))}
               {confirm.length > 5 && <li>+{confirm.length - 5} more</li>}
             </ul>
-            <p className="subtle">{restartEffect(w.engines)}</p>
+            <p className="subtle">
+              {restartEffect(!!prefs?.continueAfterUpdate)}
+            </p>
             <div className="confirm-actions">
               <Button
                 type="button"
@@ -360,6 +417,7 @@ export function AboutTab({ active }: { active: boolean }) {
             </p>
           )
         )}
+        <ContinueToggle />
       </section>
       <section className="settings-section">
         <h3>Agents</h3>
@@ -377,13 +435,13 @@ export function AboutTab({ active }: { active: boolean }) {
           <dt>Sessions</dt>
           <dd>
             Claude {sessions.claude ?? 0} · Codex {sessions.codex ?? 0} ·
-            Antigravity {sessions.agy ?? 0}
+            Antigravity {sessions.agy ?? 0} · DSH {sessions.dsh ?? 0}
             {sessions.subagents ? ` · subagents ${sessions.subagents}` : ""}
           </dd>
         </dl>
         <p className="subtle">
-          Conversations stay in each CLI's own records; the workbench keeps
-          settings and a short buffer of live events.
+          Conversations stay in each CLI's own records; Magi Dock keeps settings
+          and a short buffer of live events.
         </p>
       </section>
       <section className="settings-section">

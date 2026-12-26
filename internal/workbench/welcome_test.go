@@ -46,7 +46,7 @@ func TestLanguageIsSetAndNamedInTheRules(t *testing.T) {
 
 func TestWelcomeAndSetUpMessages(t *testing.T) {
 	text := welcomeText("zh-Hans", []Assistant{{Name: "Code Reviewer", Dir: "code-reviewer"}})
-	for _, want := range []string{"[Workbench: Welcome]\n\n", "Simplified Chinese", "Code Reviewer (code-reviewer/)", "Quick starts", "clock button", "New assistants"} {
+	for _, want := range []string{"[Magi Dock: Welcome]\n\n", "Simplified Chinese", "Code Reviewer (code-reviewer/)", "Quick starts", "clock button", "New assistants"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("welcome lacks %q", want)
 		}
@@ -55,10 +55,10 @@ func TestWelcomeAndSetUpMessages(t *testing.T) {
 		t.Error("the welcome offers built-in assistants")
 	}
 	set := setUpText("Report", "en")
-	if !strings.HasPrefix(set, "[Workbench: Set up]\n\n") || !strings.Contains(set, "create-assistant skill") || !strings.Contains(set, "Never ask for a password") {
+	if !strings.HasPrefix(set, "[Magi Dock: Set up]\n\n") || !strings.Contains(set, "create-assistant skill") || !strings.Contains(set, "Never ask for a password") {
 		t.Fatalf("set up: %s", set)
 	}
-	if routineLabelOf(text) != "Welcome" || routineLabelOf("[Routine: Daily]\n\nx") != "Daily" || routineLabelOf("hello") != "" {
+	if routineLabelOf(text) != "Welcome" || routineLabelOf("[Routine: Daily]\n\nx") != "Daily" || routineLabelOf("[Workbench: Welcome]\n\nx") != "Welcome" || routineLabelOf("hello") != "" {
 		t.Fatal("labels")
 	}
 }
@@ -88,7 +88,7 @@ func TestWelcomeGoesToMossTopic(t *testing.T) {
 			text = str(obj(obj(in["params"])["input"].([]any)[0])["text"])
 		}
 	}
-	if !strings.HasPrefix(text, "[Workbench: Welcome]") || !strings.Contains(text, "in English") {
+	if !strings.HasPrefix(text, "[Magi Dock: Welcome]") || !strings.Contains(text, "in English") {
 		t.Fatalf("sent %q", text)
 	}
 }
@@ -199,5 +199,39 @@ func TestCredentialsAreRefusedAtCommit(t *testing.T) {
 	os.WriteFile(filepath.Join(root, ".git", "hooks", "pre-commit"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
 	if wrote, _ := installHook(root); wrote {
 		t.Fatal("replaced the user's hook")
+	}
+	// Ours from before the Magi Dock rename is replaced.
+	os.WriteFile(filepath.Join(root, ".git", "hooks", "pre-commit"), []byte("#!/bin/sh\n# "+legacyHookMarker+"\nexit 0\n"), 0o755)
+	if wrote, _ := installHook(root); !wrote {
+		t.Fatal("kept the hook from before the rename")
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, ".git", "hooks", "pre-commit")); string(b) != string(preCommitHook) {
+		t.Fatal("the hook from before the rename was not replaced with this one")
+	}
+}
+
+// A repository with other assistants and no Moss gets Moss, and the others
+// stay as they are.
+func TestSetUpAddsMossToARepositoryWithoutIt(t *testing.T) {
+	m, _ := fixture(t)
+	root := filepath.Join(t.TempDir(), "assistants")
+	other := filepath.Join(root, "reviews", "assistant.toml")
+	if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	before := "name = \"Reviews\"\nagent = \"codex\"\n"
+	if err := os.WriteFile(other, []byte(before), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	created, err := m.setUp(root, "claude", "", "en")
+	if err != nil || !created {
+		t.Fatalf("set up: %v %v", created, err)
+	}
+	if after, _ := os.ReadFile(other); string(after) != before {
+		t.Fatalf("the other assistant changed:\n%s", after)
+	}
+	list := m.Assistants()
+	if len(list) != 2 || list[0].Dir != "main" || list[0].Error != "" || list[1].Dir != "reviews" {
+		t.Fatalf("assistants: %+v", list)
 	}
 }

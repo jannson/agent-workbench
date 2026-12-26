@@ -410,14 +410,14 @@ func readAssistantIn(path, lang string) (AssistantFile, error) {
 	settings.apply(&f)
 	for _, a := range f.Agents {
 		if !validAgent(a) {
-			return f, errors.New(`agents: "claude", "codex" or "agy"`)
+			return f, errors.New(`agents: "claude", "codex", "agy" or "dsh"`)
 		}
 	}
 	if strings.TrimSpace(f.Name) == "" {
 		return f, errors.New("name is missing")
 	}
 	if !validAgent(f.Agent) {
-		return f, errors.New(`agent: "claude", "codex" or "agy"`)
+		return f, errors.New(`agent: "claude", "codex", "agy" or "dsh"`)
 	}
 	if f.Sessions == "" {
 		f.Sessions = "per-task"
@@ -960,7 +960,7 @@ func (m *Manager) upToDate() func() {
 	}
 	if wrote || len(drop) > 0 {
 		// What refreshManaged just took out of the index leaves with it.
-		return func() { m.commitPaths(root, "chore: add shared files from Agent Workbench", paths, drop...) }
+		return func() { m.commitPaths(root, "chore: add shared files from Magi Dock", paths, drop...) }
 	}
 	return nil
 }
@@ -976,7 +976,7 @@ func (m *Manager) installedAgents() map[string]bool {
 }
 
 // defaultAgent is the agent setting up chooses: Claude Code if it is
-// installed, else Codex, else Antigravity; "" with none.
+// installed, else Codex, Antigravity, DeepSeek Harness; "" with none.
 func (m *Manager) defaultAgent() string {
 	for _, agent := range allAgents {
 		if _, err := m.cli(agent); err == nil {
@@ -996,7 +996,7 @@ func assistantName(name string) (string, error) {
 }
 
 // SetUpAssistants makes the repository of assistants with its shared files
-// and, the first time, the personal assistant; it starts the git repository
+// and the personal assistant when it is missing; it starts the git repository
 // when git is there. Empty values take the defaults: ~/assistants, the
 // installed agent, and the name Moss.
 func (m *Manager) SetUpAssistants(root, agent, name string) error {
@@ -1029,7 +1029,7 @@ func (m *Manager) setUp(root, agent, name, lang string) (bool, error) {
 	}
 	if agent == "" {
 		if agent = m.defaultAgent(); agent == "" {
-			return false, errors.New("install Claude Code, Codex or Antigravity first (Settings → Agents)")
+			return false, errors.New("install Claude Code, Codex, Antigravity or DeepSeek Harness first (Settings → Agents)")
 		}
 	}
 	if !validAgent(agent) {
@@ -1061,7 +1061,9 @@ func (m *Manager) setUp(root, agent, name, lang string) (bool, error) {
 		return false, err
 	}
 	created := false
-	if len(assistantFiles(abs)) == 0 {
+	// Moss comes first: a repository with other assistants and no Moss (one
+	// from elsewhere) gets it too, and theirs stay as they are.
+	if _, err := os.Stat(filepath.Join(abs, "main", "assistant.toml")); errors.Is(err, os.ErrNotExist) {
 		meta := mossMeta(lang)
 		if err := scaffoldAssistant(abs, "main", scaffoldData{Name: name, Agent: agent, Sessions: "continuous", Memory: "wiki", Main: true, Description: meta.Description, CapabilitiesTOML: tomlStrings(meta.Capabilities), ExamplesTOML: tomlStrings(meta.Examples)}); err != nil {
 			return false, err
@@ -1722,10 +1724,11 @@ func (m *Manager) assistantTopicNow(dir string) string {
 	return m.currentTopic(a, m.rt.now())
 }
 
-// routineLabelOf is the name a routine's (or the workbench's) message
-// starts with, which titles the session it starts.
+// routineLabelOf is the name a routine's (or Magi Dock's) message starts
+// with, which titles the session it starts. "[Workbench: " is how Magi Dock's
+// own messages started before the rename, in sessions from then.
 func routineLabelOf(text string) string {
-	for _, prefix := range []string{"[Routine: ", "[Workbench: "} {
+	for _, prefix := range []string{"[Routine: ", "[Magi Dock: ", "[Workbench: "} {
 		if strings.HasPrefix(text, prefix) {
 			name, _, ok := strings.Cut(strings.TrimPrefix(text, prefix), "]")
 			if ok {

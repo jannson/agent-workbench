@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { formatDuration } from "../transcript/model";
 import { compact } from "./StatusLine";
+import type { TeamTask } from "./team";
 
 // A session's /goal, from the server's telemetry (internal/workbench/goal.go).
 export type Goal = {
@@ -17,6 +18,11 @@ export type Goal = {
   updated: string;
 };
 
+// Codex and DSH pursue a goal in turns of their own and take /goal at any
+// time; the others work on it within a turn.
+export const goalTurns = (agent: string) =>
+  agent === "codex" || agent === "dsh";
+
 // The words of each CLI's own goal status.
 const LABELS: Record<string, string> = {
   paused: "Goal paused",
@@ -29,7 +35,7 @@ const LABELS: Record<string, string> = {
 };
 export const goalLabel = (agent: string, status: string) =>
   status === "active"
-    ? agent === "codex"
+    ? goalTurns(agent)
       ? "Pursuing goal"
       : "Goal active"
     : (LABELS[status] ?? `Goal ${status}`);
@@ -59,7 +65,7 @@ export function goalMeta(g: Goal): string {
   return parts.join(" · ");
 }
 
-// What "/goal …" from the composer needs first (Codex, as its TUI does):
+// What "/goal …" from the composer needs first (as Codex's TUI does):
 // "/goal edit" alone puts the current objective in the composer to edit,
 // and a new objective over an unfinished goal asks before replacing it.
 export type GoalIntent =
@@ -69,7 +75,7 @@ export function goalIntent(
   args: string,
   goal: Goal | null | undefined,
 ): GoalIntent {
-  if (agent !== "codex") return null;
+  if (!goalTurns(agent)) return null;
   const a = args.trim();
   if (/^edit$/i.test(a))
     return goal
@@ -80,31 +86,36 @@ export function goalIntent(
   return goal && !goalDone(goal.status) ? { kind: "confirm", args: a } : null;
 }
 
-const same = (a: Goal | null, b: Goal | null) =>
+const same = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
 
-// The session's goal: read once, then from each telemetry update.
-export function useGoal(sessionId: string | undefined): Goal | null {
-  const [state, setState] = useState<{ id?: string; goal: Goal | null }>({
-    goal: null,
+// The session's goal and its agent team's tasks: read once, then from each
+// telemetry update.
+type Aims = { goal: Goal | null; team?: TeamTask[] };
+const NONE: Aims = { goal: null };
+export function useAims(sessionId: string | undefined): Aims {
+  const [state, setState] = useState<{ id?: string; aims: Aims }>({
+    aims: NONE,
   });
   useEffect(() => {
     if (!sessionId) return;
     let live = true;
-    const set = (goal: Goal | null) =>
+    const set = (v?: { goal?: Goal; team?: TeamTask[] }) => {
+      const aims = { goal: v?.goal ?? null, team: v?.team };
       setState((s) =>
-        s.id === sessionId && same(s.goal, goal) ? s : { id: sessionId, goal },
+        s.id === sessionId && same(s.aims, aims) ? s : { id: sessionId, aims },
       );
+    };
     const read = () =>
-      api<{ goal?: Goal }>(
+      api<{ goal?: Goal; team?: TeamTask[] }>(
         `sessions/${encodeURIComponent(sessionId)}/telemetry`,
       )
-        .then((v) => live && set(v.goal ?? null))
+        .then((v) => live && set(v))
         .catch(() => {});
     void read();
     const update = (e: Event) => {
       const v = (e as CustomEvent).detail;
-      if (v.session === sessionId) set(v.data?.goal ?? null);
+      if (v.session === sessionId) set(v.data);
     };
     const reread = (e: Event) => {
       if ((e as CustomEvent).detail?.session === sessionId) void read();
@@ -117,7 +128,7 @@ export function useGoal(sessionId: string | undefined): Goal | null {
       window.removeEventListener("workbench:goal", reread);
     };
   }, [sessionId]);
-  return state.id === sessionId ? state.goal : null;
+  return state.id === sessionId ? state.aims : NONE;
 }
 
 // A /goal command finished: read the goal now rather than with the next

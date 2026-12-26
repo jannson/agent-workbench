@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,19 +17,31 @@ import (
 type forkSource struct {
 	From    string `json:"from"`
 	Session string `json:"session,omitempty"`
+	// The conversation up to and with this reply, or all of it: Claude's
+	// record, Codex's turn, Antigravity's message, or dsh's event number.
+	At string `json:"at,omitempty"`
 }
 
 // Fork starts a new session from this one's conversation so far, run by
 // its own engine: the source keeps running untouched (a fork made in the
 // source's engine stays loaded there, and so read-only, until that engine
 // sleeps). It returns the session to open.
-func (m *Manager) Fork(id string) (string, error) {
+//
+// at, from the page, names the last reply to take along (Block.cut in
+// web/src/transcript); "" takes everything.
+func (m *Manager) Fork(id, at string) (string, error) {
 	m.mu.Lock()
 	r := m.find(id)
 	src := r.session
 	m.mu.Unlock()
 	if src.NativeID == "" {
 		return "", errors.New("nothing to fork yet: this session has no conversation")
+	}
+	if at != "" {
+		var err error
+		if at, err = m.catalog.forkCut(src, at); err != nil {
+			return "", err
+		}
 	}
 	title := src.Title
 	if title == "" {
@@ -40,7 +53,7 @@ func (m *Manager) Fork(id string) (string, error) {
 		return "", err
 	}
 	_ = m.store.setting("options:"+s.ID, m.options(src.ID))
-	f := &forkSource{From: src.NativeID}
+	f := &forkSource{From: src.NativeID, At: at}
 	if src.Agent == "claude" {
 		f.Session = uuid.NewString()
 		if err := m.store.setting("fork:"+s.ID, f); err != nil {
@@ -52,7 +65,6 @@ func (m *Manager) Fork(id string) (string, error) {
 	m.find(s.ID).fork = f
 	m.mu.Unlock()
 	if src.Agent == "claude" {
-		m.notice(s.ID, "Forked from "+src.Title+". The conversation so far carries over with your first message here.")
 		m.notice(id, "Forked into a new session.")
 		return s.ID, nil
 	}
@@ -90,6 +102,19 @@ func (m *Manager) Fork(id string) (string, error) {
 	}
 }
 
+// forkable is whether the session can be forked from the page.
+func (m *Manager) forkable(id string) error {
+	if err := m.Attach(id); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s := m.find(id).session; s.ReadOnly || s.Archived || s.ParentID != "" {
+		return errors.New("this session cannot be forked")
+	}
+	return nil
+}
+
 // loadFork reads a fork that waits for its first message (m.mu held).
 func (m *Manager) loadFork(r *runtime) {
 	if r.fork != nil || r.session.NativeID != "" {
@@ -110,6 +135,39 @@ func (m *Manager) forked(r *runtime, oldID string) {
 	r.fork = nil
 	_ = m.store.deleteSetting("fork:" + oldID)
 	_ = m.store.deleteSetting("fork:" + r.session.ID)
+}
+
+// pendingForkHistory is what a Claude fork starts with, read from its
+// source: Claude writes the fork's own record with its first message.
+func (c *NativeCatalog) pendingForkHistory(s Session, f forkSource, before string, limit int) (HistoryPage, error) {
+	if _, err := c.List(); err != nil {
+		return HistoryPage{}, err
+	}
+	path, err := c.findTranscript(nativeKey("claude", f.From))
+	if err != nil {
+		return HistoryPage{}, err
+	}
+	return readClaudeHistoryTo(path, s, f.At, before, limit)
+}
+
+// checkPendingFork looks for a Claude fork's reply again as its engine
+// starts: the source may have been compacted or rewound past it since.
+func (m *Manager) checkPendingFork(id string) error {
+	m.mu.Lock()
+	var f forkSource
+	r := m.find(id)
+	if r != nil && r.fork != nil && r.proc == nil && r.session.Agent == "claude" && r.session.NativeID == "" {
+		f = *r.fork
+	}
+	m.mu.Unlock()
+	if f.At == "" {
+		return nil
+	}
+	src := Session{ID: nativeKey("claude", f.From), Agent: "claude", NativeID: f.From}
+	if _, err := m.catalog.forkCut(src, f.At); err != nil {
+		return fmt.Errorf("this fork can no longer start from the reply you chose, as its source went on (%w); fork again from a later reply", err)
+	}
+	return nil
 }
 
 // attachPendingFork gives a Claude fork waiting for its first message a

@@ -17,6 +17,7 @@ import type { Context, Draft } from "./reducer";
 import { stripAnsi } from "./ansi";
 
 export function imageMedia(c: Record<string, unknown>): Media {
+  if (c.later === true) return { kind: "omitted", later: true };
   if (c.omitted === true)
     return {
       kind: "omitted",
@@ -193,6 +194,7 @@ function assistant(d: Draft, data: Record<string, unknown>, ctx: Context) {
     ) {
       const kind = type === "text" ? "assistant" : "thinking";
       const body = text(type === "text" ? c.text : c.thinking);
+      const cut = (kind === "assistant" && text(data.uuid)) || undefined;
       const stream = msgId
         ? d.find(
             (b) => b.key.startsWith(`s:${msgId}:`) && b.kind === kind,
@@ -200,8 +202,14 @@ function assistant(d: Draft, data: Record<string, unknown>, ctx: Context) {
           )
         : undefined;
       if (stream)
-        d.replace(stream.key, { key, kind, text: body || stream.text, parent });
-      else if (body) d.upsert({ key, kind, text: body, parent });
+        d.replace(stream.key, {
+          key,
+          kind,
+          text: body || stream.text,
+          parent,
+          cut,
+        });
+      else if (body) d.upsert({ key, kind, text: body, parent, cut });
       return;
     }
     if (type.endsWith("tool_use")) {

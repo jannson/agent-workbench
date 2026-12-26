@@ -1,5 +1,6 @@
 // Codex app-server adapter. Works on ThreadItem.type + id; unknown item
 // types become generic tool rows, so new Codex tools render without changes.
+import { changesBlock } from "./changes";
 import { imageMedia } from "./claude";
 import {
   list,
@@ -50,6 +51,45 @@ export function reviewTarget(action: Record<string, unknown>): string {
   }
   return text(action.type);
 }
+
+// All of a denied action: what the user would allow.
+function deniedAction(action: Record<string, unknown>): string[] {
+  const lines = [reviewTarget(action)];
+  switch (action.type) {
+    case "applyPatch":
+      lines.push(...list(action.files).map(text));
+      break;
+    case "networkAccess":
+      if (action.target)
+        lines.push(`${text(action.target)} · ${text(action.protocol)}`);
+      break;
+    case "mcpToolCall":
+      lines[0] = [action.server, action.connectorName, action.toolName]
+        .map(text)
+        .filter(Boolean)
+        .join(" · ");
+      break;
+    case "requestPermissions":
+      lines.push(JSON.stringify(action.permissions));
+      break;
+    case "writeStdin":
+      lines.push(text(action.stdin));
+      break;
+    case "execve":
+      lines[0] = [text(action.program), JSON.stringify(action.argv)].join(" ");
+      break;
+    case "command":
+      break;
+    default:
+      // A kind this page does not know: as Codex sent it.
+      return [JSON.stringify(action)];
+  }
+  if (action.cwd) lines.push("in " + text(action.cwd));
+  return lines;
+}
+
+// Longer than this cannot be allowed from here (codex_denials.go).
+const DENIED_MAX = 16 * 1024;
 
 const REVIEW_WORDS: Record<string, string> = {
   approved: "approved",
@@ -433,7 +473,10 @@ export function applyCodex(
   switch (method) {
     case "item/started":
     case "item/completed":
-      return item(d, record(p.item), method === "item/completed", ctx);
+      item(d, record(p.item), method === "item/completed", ctx);
+      if (record(p.item).type === "agentMessage" && p.turnId)
+        d.patch(text(record(p.item).id), { cut: text(p.turnId) });
+      return;
     case "turn/plan/updated": {
       const key = "plan:" + text(p.turnId);
       d.remove(key);
@@ -511,24 +554,7 @@ export function applyCodex(
       const key = "changes:" + text(p.turnId);
       d.remove(key);
       if (!diff.trim()) return;
-      const files = changedFiles(diff);
-      d.upsert({
-        key,
-        kind: "tool",
-        local: true,
-        tool: {
-          name: "Changes",
-          nativeType: "turnDiff",
-          input: {
-            files:
-              files.length > 3
-                ? `${files.slice(0, 3).join(", ")} and ${files.length - 3} more`
-                : files.join(", "),
-          },
-          status: "ok",
-          diff,
-        },
-      });
+      d.upsert(changesBlock(key, diff, changedFiles(diff)));
       return;
     }
     // A hook that failed, blocked a step or stopped the turn says so.
@@ -566,13 +592,24 @@ export function applyCodex(
       const review = record(p.review);
       const status = text(review.status);
       const risk = text(review.riskLevel);
-      const target = reviewTarget(record(p.action));
-      const head = `Auto-review ${REVIEW_WORDS[status] ?? status}${target ? ": " + (target.length > 160 ? target.slice(0, 159) + "…" : target) : ""}${risk ? ` (${risk} risk)` : ""}`;
+      const action = record(p.action);
+      const denied =
+        status === "denied" &&
+        !!p.reviewId &&
+        !!action.type &&
+        new TextEncoder().encode(JSON.stringify(action)).length <= DENIED_MAX;
+      const [target, ...rest] = denied
+        ? deniedAction(action)
+        : [reviewTarget(action)];
+      const head = `Auto-review ${REVIEW_WORDS[status] ?? status}${target ? ": " + (!denied && target.length > 160 ? target.slice(0, 159) + "…" : target) : ""}${risk ? ` (${risk} risk)` : ""}`;
       d.upsert({
         key: "review:" + (text(p.reviewId) || ctx.seq),
         kind: "notice",
         tone: status === "approved" ? undefined : "warn",
-        text: [head, text(review.rationale)].filter(Boolean).join("\n"),
+        text: [head, ...rest, text(review.rationale)]
+          .filter(Boolean)
+          .join("\n"),
+        denied: denied && !ctx.history ? text(p.reviewId) : undefined,
         local: true,
       });
       return;

@@ -6,10 +6,10 @@ import {
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
 import {
   AlarmClock,
   Archive,
+  BookOpen,
   ArrowDown,
   ArrowUp,
   MessageSquarePlus,
@@ -39,9 +39,9 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "../components/ui/button";
-import { ManualCopyDialog } from "../components/ManualCopyDialog";
-import { copyText } from "../lib/copy";
+import { PopupMenu } from "../components/PopupMenu";
 import { AgentIcon, StatusIcon, statusLabel } from "../components/AgentIcon";
+import { AGENT_IDS, agentLabel, type AgentId } from "../lib/agents";
 import { AssistantIcon, iconOf } from "../components/AssistantIcon";
 import { LogoLockup } from "../components/Logo";
 import { ATTENTION_LABEL } from "../attention";
@@ -55,6 +55,7 @@ import {
   reloadAssistants,
   saveOrder,
   setUpAssistant,
+  mossIn,
   setUpAssistants,
   type Assistant,
 } from "../lib/assistants";
@@ -62,10 +63,12 @@ import type { RunningRun, WaitingRuns } from "../routines/waiting";
 import { since, whereRuns } from "../routines/when";
 import { PixelPulse } from "../components/pixel";
 import { api } from "../lib/api";
+import { readStored, writeStored } from "../lib/stored";
 import { LIST_SHOWN, ShowMoreLess, limited } from "./limit";
 import { assistantRows, waitingFor } from "./waitingFor";
 import {
   buildSidebar,
+  deletable,
   relativeTime,
   resumeCommand,
   shortPath,
@@ -88,21 +91,6 @@ export const statusLabels: Record<string, string> = {
   stopping: "Stopping",
   stopped: "Stopped",
   error: "Error",
-};
-
-const readStored = (key: string): Record<string, boolean> => {
-  try {
-    return JSON.parse(localStorage.getItem(key) || "{}");
-  } catch {
-    return {};
-  }
-};
-const writeStored = (key: string, k: string, v: boolean) => {
-  try {
-    const stored = readStored(key);
-    stored[k] = v;
-    localStorage.setItem(key, JSON.stringify(stored));
-  } catch {}
 };
 
 export type FolderOp = "archive" | "delete";
@@ -156,132 +144,92 @@ function RowMenu({
   onClose,
 }: {
   session: Session;
-  anchor: DOMRect;
+  anchor: Element;
   editKey: string;
   actions: Actions;
   onClose: () => void;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const close = useRef(onClose);
-  close.current = onClose;
-  const [copied, setCopied] = useState("");
-  const [manual, setManual] = useState<string | null>(null);
   const hidden = actions.prefs.hidden.includes(session.id);
-  // Codex archives and deletes threads natively; Antigravity deletes natively
-  // and hides instead of archiving; Claude Code keeps workbench-only hide.
+  // Only Codex archives threads; the others' sessions are hidden instead.
   const canArchive = session.agent === "codex";
-  const canDelete = session.agent === "codex" || session.agent === "agy";
-  const [pos, setPos] = useState({
-    top: anchor.bottom + 4,
-    left: anchor.right - 220,
-  });
-  useLayoutEffect(() => {
-    const h = ref.current?.offsetHeight ?? 0;
-    const top =
-      anchor.bottom + 4 + h > innerHeight - 8
-        ? Math.max(8, anchor.top - h - 4)
-        : anchor.bottom + 4;
-    setPos({
-      top,
-      left: Math.max(8, Math.min(anchor.right - 220, innerWidth - 228)),
-    });
-  }, [anchor]);
-  useEffect(() => {
-    if (manual !== null) return;
-    const down = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as globalThis.Node)) close.current();
-    };
-    const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        close.current();
-      }
-    };
-    document.addEventListener("mousedown", down);
-    document.addEventListener("keydown", key);
-    ref.current?.querySelector("button")?.focus();
-    return () => {
-      document.removeEventListener("mousedown", down);
-      document.removeEventListener("keydown", key);
-    };
-  }, [manual]);
-  const copy = (label: string, value: string) =>
-    void copyText(value).then((ok) => {
-      if (!ok) return setManual(value);
-      setCopied(label);
-      setTimeout(onClose, 700);
-    });
-  const item = (icon: React.ReactNode, label: string, run: () => void) => (
-    <button type="button" role="menuitem" onClick={run}>
-      {icon}
-      <span>{copied === label ? "Copied" : label}</span>
-    </button>
-  );
-  return createPortal(
-    <>
-      <div
-        ref={ref}
-        className="row-menu"
-        role="menu"
-        style={{ top: pos.top, left: pos.left }}
-      >
-        {item(<Pencil size={14} />, "Rename", () => {
-          actions.setEditing(editKey);
-          onClose();
-        })}
-        {item(<Terminal size={14} />, "Copy resume command", () =>
-          copy("Copy resume command", resumeCommand(session)),
-        )}
-        {item(<Copy size={14} />, "Copy session ID", () =>
-          copy("Copy session ID", session.nativeId),
-        )}
-        {!session.readOnly &&
-          item(<AlarmClock size={14} />, "Schedule message…", () => {
-            actions.onSchedule(session);
-            onClose();
-          })}
-        <div className="row-menu-sep" />
-        {canArchive &&
-          item(
-            session.archived ? (
-              <ArchiveRestore size={14} />
-            ) : (
-              <Archive size={14} />
-            ),
-            session.archived ? "Unarchive" : "Archive",
-            () => {
-              actions.onArchive(session, !session.archived);
-              onClose();
-            },
-          )}
-        {/* Codex sessions hidden before Archive existed can still come back. */}
-        {(!canArchive || hidden) &&
-          item(
-            hidden ? <Eye size={14} /> : <EyeOff size={14} />,
-            hidden ? "Show in sidebar" : "Hide from sidebar",
-            () => {
-              actions.onPrefs(hidden ? "unhide" : "hide", session.id);
-              onClose();
-            },
-          )}
-        {canDelete && (
-          <button
-            type="button"
-            role="menuitem"
-            className="danger"
-            onClick={() => {
-              actions.onDelete(session);
-              onClose();
-            }}
-          >
-            <Trash2 size={14} />
-            <span>Delete…</span>
+  const canDelete = deletable(session);
+  return (
+    <PopupMenu
+      at={anchor}
+      width={220}
+      label="Session actions"
+      onClose={onClose}
+    >
+      {({ copy, label: shown }) => {
+        const item = (
+          icon: React.ReactNode,
+          label: string,
+          run: () => void,
+        ) => (
+          <button type="button" role="menuitem" onClick={run}>
+            {icon}
+            <span>{shown(label)}</span>
           </button>
-        )}
-      </div>
-      <ManualCopyDialog text={manual} onClose={onClose} />
-    </>,
-    document.body,
+        );
+        return (
+          <>
+            {item(<Pencil size={14} />, "Rename", () => {
+              actions.setEditing(editKey);
+              onClose();
+            })}
+            {item(<Terminal size={14} />, "Copy resume command", () =>
+              copy("Copy resume command", resumeCommand(session)),
+            )}
+            {item(<Copy size={14} />, "Copy session ID", () =>
+              copy("Copy session ID", session.nativeId),
+            )}
+            {!session.readOnly &&
+              item(<AlarmClock size={14} />, "Schedule message…", () => {
+                actions.onSchedule(session);
+                onClose();
+              })}
+            <div className="row-menu-sep" />
+            {canArchive &&
+              item(
+                session.archived ? (
+                  <ArchiveRestore size={14} />
+                ) : (
+                  <Archive size={14} />
+                ),
+                session.archived ? "Unarchive" : "Archive",
+                () => {
+                  actions.onArchive(session, !session.archived);
+                  onClose();
+                },
+              )}
+            {/* Codex sessions hidden before Archive existed can still come back. */}
+            {(!canArchive || hidden) &&
+              item(
+                hidden ? <Eye size={14} /> : <EyeOff size={14} />,
+                hidden ? "Show in sidebar" : "Hide from sidebar",
+                () => {
+                  actions.onPrefs(hidden ? "unhide" : "hide", session.id);
+                  onClose();
+                },
+              )}
+            {canDelete && (
+              <button
+                type="button"
+                role="menuitem"
+                className="danger"
+                onClick={() => {
+                  actions.onDelete(session);
+                  onClose();
+                }}
+              >
+                <Trash2 size={14} />
+                <span>Delete…</span>
+              </button>
+            )}
+          </>
+        );
+      }}
+    </PopupMenu>
   );
 }
 
@@ -313,7 +261,7 @@ const SessionRow = memo(function SessionRow({
   );
   const ref = useRef<HTMLDivElement>(null);
   const menuKey = scope + ":" + s.id;
-  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const [anchor, setAnchor] = useState<Element | null>(null);
   const editing = actions.editing === menuKey;
   const pinned = actions.prefs.pinnedSessions.includes(s.id);
   useEffect(() => {
@@ -386,7 +334,7 @@ const SessionRow = memo(function SessionRow({
             type="button"
             className="session-main"
             aria-current={selected ? "page" : undefined}
-            title={`${node.title} · ${s.agent === "codex" ? "Codex" : s.agent === "agy" ? "Antigravity" : "Claude"} · ${(s.attention && ATTENTION_LABEL[s.attention]) || statusLabels[s.status] || s.status}`}
+            title={`${node.title} · ${agentLabel(s.agent)} · ${(s.attention && ATTENTION_LABEL[s.attention]) || statusLabels[s.status] || s.status}`}
             onClick={() => actions.onSelect(s.id)}
           >
             <AgentIcon agent={s.agent} size={16} />
@@ -460,7 +408,7 @@ const SessionRow = memo(function SessionRow({
               aria-haspopup="menu"
               aria-expanded={actions.menu === menuKey}
               onClick={(e) => {
-                setAnchor(e.currentTarget.getBoundingClientRect());
+                setAnchor(e.currentTarget);
                 actions.setMenu(actions.menu === menuKey ? null : menuKey);
               }}
             >
@@ -538,7 +486,7 @@ function ProjectNode({
     forceOpen,
   );
   const [relatedOpen, setRelatedOpen] = useState(false);
-  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const [anchor, setAnchor] = useState<Element | null>(null);
   const menuKey = "folder:" + project.path;
   const folder = (op: FolderOp) => {
     actions.setMenu(null);
@@ -631,7 +579,7 @@ function ProjectNode({
             aria-haspopup="menu"
             aria-expanded={actions.menu === menuKey}
             onClick={(e) => {
-              setAnchor(e.currentTarget.getBoundingClientRect());
+              setAnchor(e.currentTarget);
               actions.setMenu(actions.menu === menuKey ? null : menuKey);
             }}
           >
@@ -640,29 +588,34 @@ function ProjectNode({
         </div>
       </div>
       {actions.menu === menuKey && anchor && (
-        <PopMenu
-          anchor={anchor}
+        <PopupMenu
+          at={anchor}
+          width={220}
           onClose={() => actions.setMenu(null)}
           label="Project actions"
         >
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => folder("archive")}
-          >
-            <Archive size={14} />
-            <span>Archive all sessions…</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="danger"
-            onClick={() => folder("delete")}
-          >
-            <Trash2 size={14} />
-            <span>Delete all sessions…</span>
-          </button>
-        </PopMenu>
+          {() => (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => folder("archive")}
+              >
+                <Archive size={14} />
+                <span>Archive all sessions…</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="danger"
+                onClick={() => folder("delete")}
+              >
+                <Trash2 size={14} />
+                <span>Delete all sessions…</span>
+              </button>
+            </>
+          )}
+        </PopupMenu>
       )}
       {expanded && (
         <div className="project-sessions">
@@ -831,67 +784,6 @@ function OtherGroup({
 // How many of a section's sessions wait for the user, as its header says.
 // One assistant (lib/assistants.ts): opening it shows its ongoing topic or
 // a new message for it; it unfolds to its sessions, newest first.
-// A small menu by a row's ⋯ button, kept inside the window.
-function PopMenu({
-  anchor,
-  onClose,
-  label,
-  children,
-}: {
-  anchor: DOMRect;
-  onClose: () => void;
-  label: string;
-  children: React.ReactNode;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  const close = useRef(onClose);
-  close.current = onClose;
-  const [pos, setPos] = useState({
-    top: anchor.bottom + 4,
-    left: anchor.right - 220,
-  });
-  useLayoutEffect(() => {
-    const h = ref.current?.offsetHeight ?? 0;
-    setPos({
-      top:
-        anchor.bottom + 4 + h > innerHeight - 8
-          ? Math.max(8, anchor.top - h - 4)
-          : anchor.bottom + 4,
-      left: Math.max(8, Math.min(anchor.right - 220, innerWidth - 228)),
-    });
-  }, [anchor]);
-  useEffect(() => {
-    const down = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as globalThis.Node)) close.current();
-    };
-    const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        close.current();
-      }
-    };
-    document.addEventListener("mousedown", down);
-    document.addEventListener("keydown", key);
-    ref.current?.querySelector("button")?.focus();
-    return () => {
-      document.removeEventListener("mousedown", down);
-      document.removeEventListener("keydown", key);
-    };
-  }, []);
-  return createPortal(
-    <div
-      ref={ref}
-      className="row-menu"
-      role="menu"
-      aria-label={label}
-      style={{ top: pos.top, left: pos.left }}
-    >
-      {children}
-    </div>,
-    document.body,
-  );
-}
-
 // Dragging an assistant onto another moves it there (lib/assistants.ts),
 // with pointer events: native drag and drop does not start from the row's
 // buttons in every browser, and touch needs a long press so scrolling still
@@ -1008,7 +900,7 @@ function AssistantRow({
   drag: AssistantDrag;
   // It is the assistant open now: highlighted.
   open: boolean;
-  installed?: { claude?: boolean; codex?: boolean; agy?: boolean };
+  installed?: Partial<Record<AgentId, boolean>>;
   // Its routine runs waiting for approval: shown first, like a session
   // that needs the user.
   runs?: number;
@@ -1030,7 +922,7 @@ function AssistantRow({
     (n) => keepsNode(n, actions.activeId),
     searching,
   );
-  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const [anchor, setAnchor] = useState<Element | null>(null);
   const menuKey = "assistant:" + a.dir;
   const latest = nodes[0]?.session;
   // Its sessions and routine runs waiting for the user: one bell; else
@@ -1173,7 +1065,7 @@ function AssistantRow({
             aria-haspopup="menu"
             aria-expanded={actions.menu === menuKey}
             onClick={(e) => {
-              setAnchor(e.currentTarget.getBoundingClientRect());
+              setAnchor(e.currentTarget);
               actions.setMenu(actions.menu === menuKey ? null : menuKey);
             }}
           >
@@ -1182,98 +1074,105 @@ function AssistantRow({
         </div>
       </div>
       {actions.menu === menuKey && anchor && (
-        <PopMenu anchor={anchor} onClose={close} label={`${a.name} actions`}>
-          {a.enabled !== false &&
-            !a.error &&
-            item(<FolderOpen size={14} />, "Open", () => onOpen(a.dir))}
-          {a.enabled !== false &&
-            a.sessions === "continuous" &&
-            item(
-              <MessageSquarePlus size={14} />,
-              "Start fresh",
-              () =>
-                void api(`assistants/${a.dir}/topic`, "POST").then(() =>
-                  onOpen(a.dir),
-                ),
-            )}
-          {a.enabled !== false &&
-            !a.error &&
-            item(<AlarmClock size={14} />, "New routine for it…", () =>
-              newRoutine(a.dir),
-            )}
-          {a.enabled !== false &&
-            !a.error &&
-            !a.ready &&
-            item(
-              <Wrench size={14} />,
-              "Set up…",
-              () => void setUpAssistant(a.dir),
-            )}
-          {!a.error &&
-            item(<Settings size={14} />, "Settings…", () =>
-              openAssistantSettings(a.dir),
-            )}
-          {a.dir === "main" &&
-            item(
-              <RefreshCw size={14} />,
-              "Reload assistants",
-              () => void reloadAssistants(),
-            )}
-          {!a.error && (
+        <PopupMenu
+          at={anchor}
+          width={220}
+          onClose={close}
+          label={`${a.name} actions`}
+        >
+          {() => (
             <>
-              <div className="row-menu-sep" />
-              <div className="row-menu-label">Default agent</div>
-              {(["claude", "codex", "agy"] as const).map((v) => (
-                <button
-                  key={v}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={a.agent === v}
-                  disabled={installed?.[v] === false && a.agent !== v}
-                  onClick={() => {
-                    close();
-                    if (a.agent !== v)
-                      void api(`assistants/${a.dir}`, "PATCH", {
-                        agent: v,
-                      }).then(assistantsChanged);
-                  }}
-                >
-                  {a.agent === v ? (
-                    <Check size={14} />
-                  ) : (
-                    <AgentIcon agent={v} size={14} />
-                  )}
-                  <span>
-                    {v === "claude"
-                      ? "Claude"
-                      : v === "codex"
-                        ? "Codex"
-                        : "Antigravity"}
-                    {installed?.[v] === false && " (not installed)"}
-                  </span>
-                </button>
-              ))}
+              {a.enabled !== false &&
+                !a.error &&
+                item(<FolderOpen size={14} />, "Open", () => onOpen(a.dir))}
+              {a.enabled !== false &&
+                a.sessions === "continuous" &&
+                item(
+                  <MessageSquarePlus size={14} />,
+                  "Start fresh",
+                  () =>
+                    void api(`assistants/${a.dir}/topic`, "POST").then(() =>
+                      onOpen(a.dir),
+                    ),
+                )}
+              {a.enabled !== false &&
+                !a.error &&
+                item(<AlarmClock size={14} />, "New routine for it…", () =>
+                  newRoutine(a.dir),
+                )}
+              {a.enabled !== false &&
+                !a.error &&
+                !a.ready &&
+                item(
+                  <Wrench size={14} />,
+                  "Set up…",
+                  () => void setUpAssistant(a.dir),
+                )}
+              {!a.error &&
+                item(<Settings size={14} />, "Settings…", () =>
+                  openAssistantSettings(a.dir),
+                )}
+              {a.dir === "main" &&
+                item(
+                  <RefreshCw size={14} />,
+                  "Reload assistants",
+                  () => void reloadAssistants(),
+                )}
+              {!a.error && (
+                <>
+                  <div className="row-menu-sep" />
+                  <div className="row-menu-label">Default agent</div>
+                  {AGENT_IDS.map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={a.agent === v}
+                      disabled={installed?.[v] === false && a.agent !== v}
+                      onClick={() => {
+                        close();
+                        if (a.agent !== v)
+                          void api(`assistants/${a.dir}`, "PATCH", {
+                            agent: v,
+                          }).then(assistantsChanged);
+                      }}
+                    >
+                      {a.agent === v ? (
+                        <Check size={14} />
+                      ) : (
+                        <AgentIcon agent={v} size={14} />
+                      )}
+                      <span>
+                        {agentLabel(v)}
+                        {installed?.[v] === false && " (not installed)"}
+                      </span>
+                    </button>
+                  ))}
+                </>
+              )}
+              {movable && (
+                <>
+                  <div className="row-menu-sep" />
+                  {at > 1 &&
+                    item(<ArrowUp size={14} />, "Move up", () =>
+                      move(order[at - 1]),
+                    )}
+                  {at >= 0 &&
+                    at < order.length - 1 &&
+                    item(<ArrowDown size={14} />, "Move down", () =>
+                      move(order[at + 1]),
+                    )}
+                  <div className="row-menu-sep" />
+                  {a.enabled === false
+                    ? item(<Power size={14} />, "Turn on", () => toggle(true))
+                    : item(<PowerOff size={14} />, "Turn off", () =>
+                        toggle(false),
+                      )}
+                </>
+              )}
             </>
           )}
-          {movable && (
-            <>
-              <div className="row-menu-sep" />
-              {at > 1 &&
-                item(<ArrowUp size={14} />, "Move up", () =>
-                  move(order[at - 1]),
-                )}
-              {at >= 0 &&
-                at < order.length - 1 &&
-                item(<ArrowDown size={14} />, "Move down", () =>
-                  move(order[at + 1]),
-                )}
-              <div className="row-menu-sep" />
-              {a.enabled === false
-                ? item(<Power size={14} />, "Turn on", () => toggle(true))
-                : item(<PowerOff size={14} />, "Turn off", () => toggle(false))}
-            </>
-          )}
-        </PopMenu>
+        </PopupMenu>
       )}
       {listed && (
         <>
@@ -1379,6 +1278,8 @@ export function Sidebar({
   installedAgents,
   openAssistantDir,
   onOpenAssistant,
+  wikiOpen = false,
+  onOpenWiki,
   connection,
   onReconnect,
 }: {
@@ -1406,6 +1307,9 @@ export function Sidebar({
   // The assistant open now (its new request, or a session in its folder).
   openAssistantDir: string;
   onOpenAssistant: (dir: string) => void;
+  // The wiki browser: shown, and opening it (docs/architecture.md#wiki-browser).
+  wikiOpen?: boolean;
+  onOpenWiki: () => void;
   // Where this page is and whether live updates arrive.
   connection: FooterConnection;
   onReconnect: () => void;
@@ -1421,6 +1325,7 @@ export function Sidebar({
     (dir, to) => void saveOrder(moved(assistantOrder, dir, to)),
   );
   const offCount = assistants.filter((a) => a.enabled === false).length;
+  const hasMoss = mossIn(assistants);
   const [editing, setEditing] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const search = useRef<HTMLInputElement>(null);
@@ -1576,6 +1481,37 @@ export function Sidebar({
         )}
       </div>
       <nav className="sidebar-scroll" aria-label="Sessions">
+        {/* What Moss keeps for the user; without Moss there is none, and the
+            row sets it up. */}
+        {assistantsReady && !model.searching && (
+          <Section id="knowledge" title="Knowledge" forceOpen={false}>
+            <div
+              className={
+                "session-row assistant-row" + (wikiOpen ? " selected" : "")
+              }
+              style={{ paddingLeft: 6 }}
+            >
+              <span className="tree-spacer" />
+              <button
+                type="button"
+                className="session-main"
+                title={
+                  hasMoss
+                    ? "Browse the wiki Moss keeps"
+                    : `Set up ${MAIN_NAME} first: it keeps the wiki`
+                }
+                aria-current={wikiOpen ? "page" : undefined}
+                onClick={hasMoss ? onOpenWiki : setUpAssistants}
+              >
+                <BookOpen size={15} aria-hidden />
+                <span className="session-name">Wiki</span>
+                {!hasMoss && (
+                  <span className="session-time">Set up {MAIN_NAME}</span>
+                )}
+              </button>
+            </div>
+          </Section>
+        )}
         {/* Not set up: the personal assistant is offered, and set up on
             first use (assistants/SetUpDialog.tsx). */}
         {assistantsReady && !assistantRoot && !model.searching && (

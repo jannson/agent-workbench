@@ -18,6 +18,30 @@ export function resetTime(
   return `${new Date(at).toLocaleString()} (in ${days ? `${days}d ` : ""}${Math.floor((minutes % 1440) / 60)}h ${minutes % 60}m)`;
 }
 
+// What is left on a DeepSeek account ("CNY 12.30"), with what was given.
+export function dshBalance(usage?: Record<string, any>): string {
+  // The amounts come as DeepSeek keeps them: "0E-16", 16 decimals.
+  const amount = (v: unknown) =>
+    v != null && v !== "" && Number.isFinite(Number(v))
+      ? Number(v).toFixed(2)
+      : String(v);
+  const all = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+  // An empty wallet says nothing beside one with money in it.
+  const wallets = (v: unknown) => {
+    const filled = all(v).filter((w) => Number(w?.balance) !== 0);
+    return (filled.length ? filled : all(v).slice(0, 1)).map(
+      (w) => `${w?.currency} ${amount(w?.balance)}`,
+    );
+  };
+  const paid = wallets(usage?.balance);
+  const bonus = wallets(
+    all(usage?.bonus).filter((w) => Number(w?.balance) !== 0),
+  );
+  return [paid.join(" · "), bonus.length ? `${bonus.join(" · ")} granted` : ""]
+    .filter(Boolean)
+    .join(", plus ");
+}
+
 export type QuotaWindow = {
   kind: string;
   label: string;
@@ -76,9 +100,17 @@ export function quotaWindows(
             : undefined;
         const win = String(b?.window ?? "");
         const kind =
-          win === "5h" ? "session" : win === "weekly" ? "weekly_all" : win || "quota";
+          win === "5h"
+            ? "session"
+            : win === "weekly"
+              ? "weekly_all"
+              : win || "quota";
         const label =
-          win === "5h" ? "5h" : win === "weekly" ? "Weekly" : String(b?.name || "Quota");
+          win === "5h"
+            ? "5h"
+            : win === "weekly"
+              ? "Weekly"
+              : String(b?.name || "Quota");
         // agy reports epoch zero when a bucket hasn't been touched yet.
         const resetsAt =
           b?.reset_time && !String(b.reset_time).startsWith("1970-01-01")

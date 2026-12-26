@@ -104,7 +104,7 @@ func TestPreferencesKeepTheComputerAwake(t *testing.T) {
 	m, _ := fixture(t)
 	f := newFakeAwake()
 	m.awake = newKeepAwake(f.take)
-	s := NewServer(m, fstest.MapFS{"index.html": {Data: []byte("app")}}, "agent.localhost:17880", "")
+	s := NewServer(m, fstest.MapFS{"index.html": {Data: []byte("app")}}, "magi.localhost:17880", "")
 	read := func(body string) PreferencesView {
 		t.Helper()
 		var v PreferencesView
@@ -141,6 +141,30 @@ func TestPreferencesKeepTheComputerAwake(t *testing.T) {
 	w = request(t, s, s.Host, "PATCH", "/api/preferences", `{"preventLock":false,"preventSleep":true}`, nil)
 	if v := read(w.Body.String()); !v.PreventSleep || v.PreventLock || !v.Awake.Sleep.On || v.Awake.Lock.On {
 		t.Fatalf("swap: %s", w.Body)
+	}
+	// Another preference changes alone.
+	if v.SessionDetail != DetailMessages || v.AssistantDetail != DetailMessages {
+		t.Fatalf("details' defaults: %+v", v)
+	}
+	w = request(t, s, s.Host, "PATCH", "/api/preferences", `{"assistantDetail":"replies"}`, nil)
+	if v := read(w.Body.String()); v.AssistantDetail != DetailReplies || v.SessionDetail != DetailMessages || !v.PreventSleep || !v.Suggestions {
+		t.Fatalf("assistant details: %s", w.Body)
+	}
+	w = request(t, s, s.Host, "PATCH", "/api/preferences", `{"sessionDetail":"everything"}`, nil)
+	if v := read(w.Body.String()); v.AssistantDetail != DetailReplies || v.SessionDetail != DetailEverything {
+		t.Fatalf("session details: %s", w.Body)
+	}
+	w = request(t, s, s.Host, "PATCH", "/api/preferences", `{"suggestions":false,"sessionDetail":"some"}`, nil)
+	if p := m.Preferences(); w.Code != 400 || !p.Suggestions || p.SessionDetail != DetailEverything {
+		t.Fatalf("unknown level: %d %+v", w.Code, p)
+	}
+	// Saved before there were levels, or by a version with others: the
+	// defaults.
+	if err := m.store.setting("preferences", map[string]any{"suggestions": false, "preventSleep": true, "assistantDetails": false, "sessionDetails": true, "sessionDetail": "other"}); err != nil {
+		t.Fatal(err)
+	}
+	if p := m.Preferences(); p.Suggestions || p.SessionDetail != DetailMessages || p.AssistantDetail != DetailMessages {
+		t.Fatalf("older settings: %+v", p)
 	}
 	m.Shutdown()
 	if m.awake.Status().Sleep.On || !f.held[awakeSleep].released {

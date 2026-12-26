@@ -27,6 +27,28 @@ type Preferences struct {
 	// idle (keepawake.go; off unless turned on).
 	PreventSleep bool `json:"preventSleep"`
 	PreventLock  bool `json:"preventLock"`
+	// ContinueAfterUpdate: tell the sessions an update cut short to go on
+	// (continue.go; off unless turned on).
+	ContinueAfterUpdate bool `json:"continueAfterUpdate"`
+	// AssistantDetail and SessionDetail: how much of the work behind each
+	// reply conversations show, in the assistants' sessions and in the
+	// others (DetailMessages unless changed).
+	AssistantDetail DetailLevel `json:"assistantDetail"`
+	SessionDetail   DetailLevel `json:"sessionDetail"`
+}
+
+// DetailLevel is how much of an agent's work a conversation shows
+// (web/src/transcript/details.ts).
+type DetailLevel string
+
+const (
+	DetailReplies    DetailLevel = "replies"
+	DetailMessages   DetailLevel = "messages"
+	DetailEverything DetailLevel = "everything"
+)
+
+func (d DetailLevel) valid() bool {
+	return d == DetailReplies || d == DetailMessages || d == DetailEverything
 }
 
 // PreferencesView is what the page gets: the preferences and how the
@@ -50,6 +72,11 @@ func (m *Manager) ApplyKeepAwake() {
 func (m *Manager) Preferences() Preferences {
 	p := Preferences{Suggestions: true}
 	m.store.readSetting("preferences", &p)
+	for _, d := range []*DetailLevel{&p.AssistantDetail, &p.SessionDetail} {
+		if !d.valid() {
+			*d = DetailMessages
+		}
+	}
 	return p
 }
 

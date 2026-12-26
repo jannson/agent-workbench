@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { checkAccess } from "../lib/api";
-import { apiPath } from "../lib/basePath";
+import { apiUrl } from "../lib/base";
 
 // Images and files added to a message: images pasted, dropped or picked;
 // other files dropped or picked. Each is uploaded as it is added (an image
@@ -34,7 +34,7 @@ export type Attachment = {
   error?: string;
 };
 
-export const uploadUrl = (id: string) => apiPath("uploads/" + id);
+export const uploadUrl = (id: string) => apiUrl("uploads/" + id);
 
 type Clipboard = Pick<DataTransfer, "getData" | "files" | "items">;
 
@@ -137,7 +137,7 @@ export async function uploadImage(
   blob: Blob,
   signal?: AbortSignal,
 ): Promise<{ id: string; url: string }> {
-  const r = await fetch(apiPath("uploads"), {
+  const r = await fetch(apiUrl("uploads"), {
     method: "POST",
     headers: { "Content-Type": blob.type || "application/octet-stream" },
     body: blob,
@@ -156,9 +156,7 @@ export async function uploadFile(
   if (file.size > MAX_FILE_BYTES)
     throw new Error(`A file can be at most ${MAX_FILE_BYTES >> 20} MB`);
   const r = await fetch(
-    apiPath("uploads/files") +
-      "?name=" +
-      encodeURIComponent(file.name || "file"),
+    apiUrl("uploads/files?name=" + encodeURIComponent(file.name || "file")),
     {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream" },

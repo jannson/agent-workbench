@@ -4,6 +4,10 @@ export type Options = {
   speed?: string;
   mode?: string;
   permissions?: string;
+  // DSH: "on" while the agent and its subagents share a task board.
+  team?: string;
+  // Claude: the auto-compact window in tokens; unset is Claude's own choice.
+  compact?: string;
 };
 // The settings a new session starts with that an assistant can keep as its
 // own (docs/architecture.md#files-and-settings); speed stays per session.
@@ -97,6 +101,10 @@ export function optionName(
     NAMES[key]?.[value] ?? items.find((i) => i.value === value)?.label ?? value
   );
 }
+
+// Permission choices under which nothing asks or is held back.
+export const fullAccess = (id: string) =>
+  /^:?(danger-)?full-access$|^bypassPermissions$/.test(id);
 
 // Text for the dropdown entry that clears the override.
 export const defaultLabel = (name: string) =>

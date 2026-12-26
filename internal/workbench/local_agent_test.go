@@ -12,7 +12,7 @@ import (
 
 func TestAgentAPINeedsTheTokenFromThisMachine(t *testing.T) {
 	m, _ := fixture(t)
-	s := NewServer(m, nil, "agent.localhost:17880", "")
+	s := NewServer(m, nil, "magi.localhost:17880", "")
 	if err := s.writeAgentToken(); err != nil {
 		t.Fatal(err)
 	}
@@ -178,35 +178,54 @@ func TestAgentSendLabelsTheMessage(t *testing.T) {
 		}
 	}
 	p.mu.Unlock()
-	if !strings.HasPrefix(text, "[From another session: Main: Today · message m-") || !strings.Contains(text, "]\n\nDraft the weekly report\n\n(Workbench: the sender is waiting for your reply.") {
+	if !strings.HasPrefix(text, "[From another session: Main: Today · message m-") || !strings.Contains(text, "]\n\nDraft the weekly report\n\n(Magi Dock: the sender is waiting for your reply.") {
 		t.Fatalf("sent %q", text)
 	}
 }
 
 func TestEnginesLearnWhereTheWorkbenchIs(t *testing.T) {
 	m, _ := fixture(t)
-	env := m.engineEnv([]string{"PATH=/bin", EnvSession + "=old"}, "claude:x")
+	env := m.engineEnv([]string{"PATH=/bin", EnvSession + "=old", "AGENT_WORKBENCH_SESSION=old"}, "claude:x")
 	got := map[string]string{}
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
+		if _, seen := got[k]; seen {
+			t.Fatalf("%s set twice: %v", k, env)
+		}
 		got[k] = v
 	}
 	dir := filepath.Join(m.store.dir, "bin")
 	if got[EnvSession] != "claude:x" || got[EnvDataDir] != m.store.dir || got[EnvBin] == "" || got["PATH"] != dir+string(os.PathListSeparator)+"/bin" {
 		t.Fatalf("env: %v", got)
 	}
-	// The name Claude's allow rules use is this binary, kept up to date.
-	name := "agent-workbench"
+	if _, ok := got["AGENT_WORKBENCH_SESSION"]; ok {
+		t.Fatalf("a variable of the old name stayed: %v", got)
+	}
+	// magi-dock points to this binary, kept up to date; the agent-workbench
+	// name an older version kept there is gone.
+	names := []string{"magi-dock"}
+	legacy := "agent-workbench"
 	if goruntime.GOOS == "windows" {
-		name += ".exe"
+		names, legacy = []string{"magi-dock.exe"}, "agent-workbench.exe"
 	}
-	if !sameFile(filepath.Join(dir, name), got[EnvBin]) {
-		t.Fatal("agent-workbench in the session's PATH is not this binary")
+	if _, err := os.Lstat(filepath.Join(dir, legacy)); err == nil {
+		t.Fatalf("%s is still in the session's PATH", legacy)
 	}
-	_ = os.Remove(filepath.Join(dir, name))
+	_ = os.WriteFile(filepath.Join(dir, legacy), nil, 0o755)
+	for _, name := range names {
+		if !sameFile(filepath.Join(dir, name), got[EnvBin]) {
+			t.Fatalf("%s in the session's PATH is not this binary", name)
+		}
+		_ = os.Remove(filepath.Join(dir, name))
+	}
 	m.engineEnv(nil, "claude:x")
-	if !sameFile(filepath.Join(dir, name), got[EnvBin]) {
-		t.Fatal("a missing link is not made again")
+	for _, name := range names {
+		if !sameFile(filepath.Join(dir, name), got[EnvBin]) {
+			t.Fatalf("a missing %s link is not made again", name)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(dir, legacy)); err == nil {
+		t.Fatalf("%s left by an older version is not removed", legacy)
 	}
 }
 

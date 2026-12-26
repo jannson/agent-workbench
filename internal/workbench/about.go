@@ -18,7 +18,7 @@ import (
 )
 
 // About: what the settings page shows of this workbench and the agents it
-// runs, as `agent-workbench doctor` prints it.
+// runs, as `magi-dock doctor` prints it.
 
 // Autostart describes whether the workbench starts at login; the command,
 // which installs it, sets it.
@@ -109,9 +109,10 @@ func (m *Manager) aboutAgent(name string) aboutAgent {
 
 // about is the settings page's About tab.
 func (s *Server) about() map[string]any {
-	agents := make([]aboutAgent, len(allAgents))
+	names := allAgents
+	agents := make([]aboutAgent, len(names))
 	var wg sync.WaitGroup
-	for i, name := range allAgents {
+	for i, name := range names {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -139,7 +140,7 @@ func (s *Server) about() map[string]any {
 		"instance": instance,
 		"listen":   s.listen,
 		"engines":  s.mode,
-		"repo":     "https://github.com/winkidney/agent-workbench",
+		"repo":     "https://github.com/SlassGear/magi-dock",
 		"license":  "MIT",
 		"pid":      os.Getpid(),
 		"platform": goruntime.GOOS + "/" + goruntime.GOARCH,
@@ -193,7 +194,7 @@ func (s *Server) signOutOthersLocked(r *http.Request) int {
 }
 
 // releasesURL is where "Check for updates" looks; a variable for tests.
-var releasesURL = "https://api.github.com/repos/winkidney/agent-workbench/releases/latest"
+var releasesURL = "https://api.github.com/repos/SlassGear/magi-dock/releases/latest"
 
 // GitHub answers its API 60 times an hour for each network address without
 // sign-in, which a network shared by many uses up. The release page does
@@ -201,8 +202,8 @@ var releasesURL = "https://api.github.com/repos/winkidney/agent-workbench/releas
 // page, and its files are at releaseDownloadBase/<tag>/<name>. Variables
 // for tests.
 var (
-	latestPageURL       = "https://github.com/winkidney/agent-workbench/releases/latest"
-	releaseDownloadBase = "https://github.com/winkidney/agent-workbench/releases/download"
+	latestPageURL       = "https://github.com/SlassGear/magi-dock/releases/latest"
+	releaseDownloadBase = "https://github.com/SlassGear/magi-dock/releases/download"
 )
 
 // latestRelease remembers the last answer for ten minutes: the check runs
@@ -282,7 +283,7 @@ func apiLimited(until time.Time) string {
 func releaseFromAPI() (v Release, until time.Time, err error) {
 	req, _ := http.NewRequest("GET", releasesURL, nil)
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "agent-workbench")
+	req.Header.Set("User-Agent", "magi-dock")
 	client := http.Client{Timeout: 8 * time.Second}
 	res, err := client.Do(req)
 	if err != nil {
@@ -333,7 +334,7 @@ func limitedUntil(res *http.Response) time.Time {
 // page redirects: .../releases/tag/<tag>.
 func releaseFromPage() (Release, error) {
 	req, _ := http.NewRequest("GET", latestPageURL, nil)
-	req.Header.Set("User-Agent", "agent-workbench")
+	req.Header.Set("User-Agent", "magi-dock")
 	client := http.Client{
 		Timeout:       8 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
